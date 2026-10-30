@@ -49,7 +49,7 @@ def run(ctx):
     lo, hi = scans.max() * 0.2, scans.max() * 0.8
     cal_scans = [s for s in scans
                  if lo < s < hi
-                 and not cfg.is_science_field(scan_field[s])]
+                 and ctx.is_calibrator(scan_field[s])]
 
     ctasks.rmtables(search_tb)
     for ant in cfg.core_ants:

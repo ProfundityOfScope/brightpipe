@@ -48,8 +48,10 @@ class Config:
     # --- Observation layout ---
     subbands: dict[str, str] = field(
         default_factory=lambda: {'lower': '0~3', 'upper': '4~7'})
-    science_prefix: str = 'P'        # field names starting with this are targets
-    field_root_len: int = 4          # 'P173P00' -> 'P173'
+    # Field roles (science / amp_cal / phase_cal) come from the session's
+    # <exp>_mpc.key, parsed by prepwork (brightpipe/schedule.py). Override a
+    # field here if the key gets it wrong, e.g. {"1456+415": "science"}.
+    field_roles: dict[str, str] = field(default_factory=dict)
 
     # --- Averaging at import ---
     # These cap the usable search radius for good: 2 MHz channels and 2 s
@@ -88,14 +90,6 @@ class Config:
     # --- Source fitting ---
     bdsf_thresh_isl: float = 5.0
     bdsf_thresh_pix: float = 5.0
-
-    # ------------------------------------------------------------------
-    # Field conventions
-    def is_science_field(self, name: str) -> bool:
-        return name.startswith(self.science_prefix)
-
-    def field_root(self, name: str) -> str:
-        return name[:self.field_root_len]
 
     # ------------------------------------------------------------------
     # Validation

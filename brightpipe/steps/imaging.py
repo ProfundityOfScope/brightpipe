@@ -17,6 +17,10 @@ def run(ctx):
     for field, subbands in ctx.sources.items():
         for subband, src in subbands.items():
 
+            if src.get('duplicate_of'):
+                print(f'[imaging] {field}/{subband}: duplicate phase center of '
+                      f'{src["duplicate_of"]}, skipped')
+                continue
             if src['cell'] is None or src['flagged'] > cfg.max_flag_frac:
                 print(f'[imaging] {field}/{subband}: too many flags')
                 continue

@@ -110,7 +110,7 @@ def scan_results(ctx, fermi_path):
 
     results = {}
     for field, subbands in ctx.sources.items():
-        if not cfg.is_science_field(field):
+        if not ctx.is_science(field):
             continue
 
         # --- Prep some fermi stuff (phase center is the same for all subbands)
@@ -126,8 +126,9 @@ def scan_results(ctx, fermi_path):
         scm = scf[mind]
         mahal = fermi_mahalanobis(scv, scm, smaj68, smin68, pa68)
 
-        pname = cfg.field_root(field)
-        cname = field[len(pname):]
+        info = ctx.field_info(field) or {}
+        pname = info.get('pointing', field)   # group phase centers by pointing
+        cname = field
         if pname not in results:
             results[pname] = {}
             results[pname]['fermi'] = fname

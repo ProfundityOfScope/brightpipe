@@ -14,6 +14,7 @@ import casatools as ctools
 import casatasks as ctasks
 
 from .. import helpers
+from .. import schedule
 
 RESULTS = 'results'   # workdir-relative
 
@@ -57,7 +58,9 @@ def run(ctx):
     su = ctools.synthesisutils()
     ctx.sources = {}
     for field in fields:
-        is_cal = not cfg.is_science_field(field)
+        is_cal = not ctx.is_science(field)
+        info = ctx.field_info(field) or {}
+        offset = info.get('pointing_offset_arcmin')
         ctx.sources[field] = {}
 
         for subband, spw in cfg.subbands.items():
@@ -98,6 +101,13 @@ def run(ctx):
                 'path': outvis_rel,
                 'dir': sdir_rel,
                 'is_cal': is_cal,
+                # from the schedule (key file); pb_gain is informational
+                'pointing': info.get('pointing'),
+                'vlass': info.get('vlass'),
+                'pointing_offset_arcmin': offset,
+                'pb_gain': (schedule.pb_gain(offset, mean_freq)
+                            if offset is not None else None),
+                'duplicate_of': info.get('duplicate_of'),
                 'cell': f'{cell}mas' if cell is not None else None,
                 'imsize': int(imsize) if imsize is not None else None,
                 'flagged': float(flagged),

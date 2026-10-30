@@ -13,6 +13,7 @@ import json
 from dataclasses import dataclass, asdict
 
 from .config import Config
+from . import schedule
 
 
 @dataclass
@@ -69,6 +70,32 @@ class PipelineContext:
         if rel is None:
             raise RuntimeError('ctx.session_ms is not set; run importdata first')
         return self.path(rel)
+
+    # ------------------------------------------------------------------
+    # field roles, from the schedule prepwork parsed out of the <exp>_mpc.key
+    def _fields(self):
+        fields = getattr(self, 'fields', None)
+        if not fields:
+            raise RuntimeError('ctx.fields is not set; run prepwork first '
+                               '(it parses the session\'s <exp>_mpc.key)')
+        return fields
+
+    def role(self, name):
+        """'science', 'amp_cal' or 'phase_cal'; None for a field the schedule
+        does not know. Names compare case-insensitively, whitespace stripped;
+        ``config.field_roles`` overrides."""
+        return schedule.role_of(self._fields(), name, self.config.field_roles)
+
+    def is_science(self, name):
+        return self.role(name) == schedule.SCIENCE
+
+    def is_calibrator(self, name):
+        return self.role(name) in schedule.CAL_ROLES
+
+    def field_info(self, name):
+        """The schedule row for a field (pointing, position, vlass, offset,
+        duplicate_of), or None"""
+        return schedule.info_of(self._fields(), name)
 
     # ------------------------------------------------------------------
     # step status

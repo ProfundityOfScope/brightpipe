@@ -21,11 +21,9 @@ ROW_FIELDS = [
 
 
 def run(ctx):
-    cfg = ctx.config
-
     rows = []
     for field, subbands in ctx.sources.items():
-        if not cfg.is_science_field(field):
+        if not ctx.is_science(field):
             continue
         for subband, src in subbands.items():
             if not src.get('fits'):

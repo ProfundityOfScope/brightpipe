@@ -36,8 +36,7 @@ def run(ctx):
         present_antennas = msmd.antennanames()
     finally:
         msmd.close()
-    cal_names = ','.join(f for f in field_names
-                         if not cfg.is_science_field(f))
+    cal_names = ','.join(f for f in field_names if ctx.is_calibrator(f))
 
     ants_str = refant_priority(ctx.refant, present_antennas, cfg.fallback_ants)
 

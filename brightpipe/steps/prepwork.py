@@ -1,8 +1,10 @@
 """
 Does a bit of planning and setup for the rest of the pipeline.
 
-Stages the idifits files, checks they all belong to one session, and writes
-a read-only report of the calibration tables each one carries (GAIN_CURVE,
+Stages the idifits files and the sched ``<exp>_mpc.key``, checks they all
+belong to one session, derives the role of every field from the key
+(``ctx.fields``, see ``brightpipe/schedule.py``), and writes a read-only
+report of the calibration tables each file carries (GAIN_CURVE,
 SYSTEM_TEMPERATURE) so hand-applied ANTAB fixes can be eyeballed before
 import. Nothing here touches the contents of the files.
 """
@@ -13,11 +15,15 @@ import shutil
 from glob import glob
 
 from .. import idi
+from .. import schedule
 
 IDI_DIR = 'work/idifiles'
-IDI_REPORT = 'work/support/idi_tables.json'   # workdir-relative
+KEY_DIR = 'work/schedule'
+IDI_REPORT = 'work/support/idi_tables.json'       # workdir-relative
+SCHEDULE_REPORT = 'work/support/schedule.json'    # workdir-relative
 DIRS = [
     IDI_DIR,
+    KEY_DIR,
     'work/support',
     'work/calibration'
 ]
@@ -65,6 +71,29 @@ def run(ctx):
     else:
         print('[prepwork] file names do not follow the VLBA_<session>_..._'
               'SRC<n>_ pattern; skipping session/phase-center checks')
+
+    # The schedule: exactly one <exp>_mpc.key, staged like the idifits. It
+    # is where field roles come from; without it nothing downstream can tell
+    # a target from a calibrator.
+    key_dir = ctx.path(KEY_DIR)
+    for src in glob(ctx.path('*.key')):
+        shutil.move(src, os.path.join(key_dir, os.path.basename(src)))
+    key_path = schedule.find_key(key_dir)
+    fields = schedule.fields_from_key(key_path)
+    parsed_key = schedule.parse_key(key_path)
+    code = getattr(ctx, 'session_code', None)
+    if code and parsed_key['experiment'] and parsed_key['experiment'].upper() != code.upper():
+        print(f'[prepwork] warning: key file is for {parsed_key["experiment"]}, '
+              f'the idifits files are {code}')
+    ctx.schedule_key = os.path.relpath(key_path, ctx.workdir)
+    ctx.fields = fields
+    with open(ctx.path(SCHEDULE_REPORT), 'w', encoding='utf-8') as f:
+        json.dump({'key_file': os.path.basename(key_path),
+                   'experiment': parsed_key['experiment'],
+                   'fields': fields}, f, indent=2)
+    print(f'[prepwork] schedule {os.path.basename(key_path)}:')
+    print(schedule.summary(fields))
+    print(f'[prepwork] field table -> {SCHEDULE_REPORT}')
 
     # Read-only report of what calibration tables each file carries
     reports = [idi.inspect(f) for f in staged]
