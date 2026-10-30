@@ -1,0 +1,18 @@
+# python / packaging
+__pycache__/
+*.egg-info/
+build/
+dist/
+
+# macOS
+.DS_Store
+
+# working notes and run artifacts: kept locally, not tracked
+docs/
+
+# never let session data into the repo (it lives in per-session directories)
+*.idifits
+*.ms/
+*.ms.flagversions/
+work/
+results/

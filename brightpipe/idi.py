@@ -1,0 +1,236 @@
+"""
+Read-only inspection of FITS-IDI files.
+
+Reports which calibration tables a file carries and what they cover, so a
+hand-edited session (ANTAB gain curves, appended Tsys) can be checked at a
+glance before import. Nothing here modifies a file, and nothing here needs
+CASA; it only uses astropy.
+
+Standalone use:  python -m brightpipe.idi file1.idifits [file2.idifits ...]
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+import json
+import numpy as np
+
+# VLBA_BB435A_bb435a_BIN0_SRC1_0_<date>.idifits
+FILENAME_RE = re.compile(
+    r'VLBA_(?P<session>[A-Za-z0-9]+)_[A-Za-z0-9]+_BIN(?P<bin>\d+)_SRC(?P<src>\d+)_',
+    re.IGNORECASE)
+
+BAD_TSYS = 999.0   # ANTAB/TSM fill value for a missing measurement is 999.9
+
+
+def parse_filename(path):
+    """Session code, correlator bin and phase-center index from the NRAO
+    file name, or None if the name doesn't follow that pattern."""
+    m = FILENAME_RE.search(os.path.basename(path))
+    if not m:
+        return None
+    return {'session': m['session'].upper(),
+            'bin': int(m['bin']),
+            'src': int(m['src'])}
+
+
+def _pol_columns(data, prefix):
+    """Column names like TSYS_1, TSYS_2 present in a table"""
+    return [c for c in data.columns.names if c.upper().startswith(prefix)]
+
+
+def _flat(row_value):
+    return np.atleast_1d(np.asarray(row_value, dtype=float)).ravel()
+
+
+def _iso(jd):
+    from astropy.time import Time
+    return Time(jd, format='jd').iso[:19]
+
+
+def inspect(path):
+    """Summarize one FITS-IDI file as a JSON-serializable dict"""
+    from astropy.io import fits
+    from astropy.time import Time
+
+    report = {
+        'file': os.path.basename(path),
+        'name': parse_filename(path),
+        'tables': [],
+        'antennas': {},
+        'uv': None,
+        'tsys': None,
+        'gain_curve': None,
+        'phase_cal': False,
+    }
+
+    with fits.open(path, memmap=True) as hdul:
+        report['tables'] = [h.name for h in hdul[1:]]
+        names = set(report['tables'])
+
+        # --- antennas and reference date
+        ag = hdul['ARRAY_GEOMETRY']
+        ants = {int(n): str(a).strip()
+                for a, n in zip(ag.data['ANNAME'], ag.data['NOSTA'])}
+        report['antennas'] = {str(k): v for k, v in sorted(ants.items())}
+        rdate = ag.header.get('RDATE')
+        jd0 = Time(rdate, scale='utc').jd if rdate else None
+        report['rdate'] = rdate
+
+        # --- UV_DATA span from the first and last rows only (cheap on memmap)
+        if 'UV_DATA' in names:
+            uv = hdul['UV_DATA']
+            n = int(uv.header['NAXIS2'])
+            uvrep = {'rows': n}
+            if n and jd0 is not None:
+                first, last = uv.data[0], uv.data[-1]
+                t0 = float(first['DATE'] + first['TIME'])
+                t1 = float(last['DATE'] + last['TIME'])
+                uvrep.update(start=_iso(t0), end=_iso(t1),
+                             start_day=float(t0 - jd0),
+                             end_day=float(t1 - jd0))
+            report['uv'] = uvrep
+
+        # --- SYSTEM_TEMPERATURE
+        if 'SYSTEM_TEMPERATURE' in names:
+            d = hdul['SYSTEM_TEMPERATURE'].data
+            cols = _pol_columns(d, 'TSYS_')
+            ant_no = np.asarray(d['ANTENNA_NO'])
+            tday = np.asarray(d['TIME'], dtype=float)
+            vals = np.concatenate(
+                [np.asarray(d[c], dtype=float).reshape(len(d), -1)
+                 for c in cols], axis=1) if cols else np.zeros((len(d), 0))
+
+            per_ant = {}
+            for no, name in ants.items():
+                m = ant_no == no
+                if not m.any():
+                    continue
+                v = vals[m]
+                good = np.isfinite(v) & (v > 0) & (v < BAD_TSYS)
+                entry = {
+                    'rows': int(m.sum()),
+                    'values': int(v.size),
+                    'bad': int(v.size - good.sum()),
+                    'start_day': float(tday[m].min()),
+                    'end_day': float(tday[m].max()),
+                }
+                if good.any():
+                    g = v[good]
+                    entry.update(min=float(g.min()),
+                                 median=float(np.median(g)),
+                                 max=float(g.max()))
+                per_ant[name] = entry
+            report['tsys'] = {
+                'columns': cols,
+                'antennas': per_ant,
+                'missing_antennas': [a for a in ants.values()
+                                     if a not in per_ant],
+            }
+            if jd0 is not None and len(tday):
+                report['tsys']['start'] = _iso(jd0 + tday.min())
+                report['tsys']['end'] = _iso(jd0 + tday.max())
+
+        # --- GAIN_CURVE
+        if 'GAIN_CURVE' in names:
+            d = hdul['GAIN_CURVE'].data
+            pols = sorted({c.split('_')[-1] for c in _pol_columns(d, 'GAIN_')})
+            per_ant = {}
+            for row in d:
+                name = ants.get(int(row['ANTENNA_NO']),
+                                f'#{int(row["ANTENNA_NO"])}')
+                entry = {}
+                for p in pols:
+                    entry[f'pol{p}'] = {
+                        'type': _flat(row[f'TYPE_{p}']).astype(int).tolist()
+                        if f'TYPE_{p}' in d.columns.names else None,
+                        'nterm': _flat(row[f'NTERM_{p}']).astype(int).tolist()
+                        if f'NTERM_{p}' in d.columns.names else None,
+                        'sens': _flat(row[f'SENS_{p}']).tolist()
+                        if f'SENS_{p}' in d.columns.names else None,
+                        'gain': _flat(row[f'GAIN_{p}']).tolist(),
+                    }
+                per_ant[name] = entry
+            report['gain_curve'] = {
+                'pols': pols,
+                'antennas': per_ant,
+                'missing_antennas': [a for a in ants.values()
+                                     if a not in per_ant],
+            }
+
+        report['phase_cal'] = 'PHASE-CAL' in names or 'PHASE_CAL' in names
+
+    return report
+
+
+def summary(report):
+    """Human-readable few-line summary of an inspect() report"""
+    lines = [report['file']]
+    nm = report['name']
+    head = (f'session {nm["session"]} BIN{nm["bin"]} SRC{nm["src"]}'
+            if nm else 'name: unrecognized pattern')
+    lines.append(f'  {head}; {len(report["antennas"])} antennas; '
+                 f'tables: {", ".join(report["tables"])}')
+
+    uv = report['uv']
+    if uv:
+        span = (f', {uv["start"]} -> {uv["end"]}'
+                if 'start' in uv else '')
+        lines.append(f'  UV_DATA: {uv["rows"]} rows{span}')
+
+    ts = report['tsys']
+    if ts is None:
+        lines.append('  SYSTEM_TEMPERATURE: MISSING')
+    else:
+        n_all = len(report['antennas'])
+        n_has = len(ts['antennas'])
+        goods = [a for a in ts['antennas'].values() if 'min' in a]
+        rng = (f'Tsys {min(a["min"] for a in goods):.0f}-'
+               f'{max(a["max"] for a in goods):.0f} K' if goods else 'no good values')
+        bad = sum(a['bad'] for a in ts['antennas'].values())
+        tot = sum(a['values'] for a in ts['antennas'].values())
+        span = f', {ts["start"][11:16]} -> {ts["end"][11:16]}' if 'start' in ts else ''
+        miss = (', missing: ' + ' '.join(ts['missing_antennas'])
+                if ts['missing_antennas'] else '')
+        lines.append(f'  SYSTEM_TEMPERATURE: {n_has}/{n_all} antennas{span}, '
+                     f'{rng}, {bad} bad of {tot}{miss}')
+
+    gc = report['gain_curve']
+    if gc is None:
+        lines.append('  GAIN_CURVE: MISSING')
+    else:
+        n_all = len(report['antennas'])
+        n_has = len(gc['antennas'])
+        p = f'pol{gc["pols"][0]}' if gc['pols'] else None
+        dpfu = []
+        for name, entry in gc['antennas'].items():
+            s = entry.get(p, {}).get('sens') if p else None
+            dpfu.append(f'{name}={s[0]:.3g}' if s else f'{name}=?')
+        miss = (', missing: ' + ' '.join(gc['missing_antennas'])
+                if gc['missing_antennas'] else '')
+        lines.append(f'  GAIN_CURVE: {n_has}/{n_all} antennas{miss}; '
+                     f'DPFU {" ".join(dpfu)}')
+
+    lines.append(f'  PHASE-CAL: {"present" if report["phase_cal"] else "absent"}')
+    return '\n'.join(lines)
+
+
+def main(argv=None):
+    args = list(sys.argv[1:] if argv is None else argv)
+    as_json = '--json' in args
+    paths = [a for a in args if a != '--json']
+    if not paths:
+        print(__doc__)
+        return 1
+    reports = [inspect(p) for p in paths]
+    if as_json:
+        print(json.dumps(reports, indent=2))
+    else:
+        print('\n'.join(summary(r) for r in reports))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

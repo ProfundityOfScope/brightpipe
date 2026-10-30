@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "brightpipe"
+version = "0.2"
+description = "VLBA calibration, imaging and source-fitting pipeline for the BrightOnes Fermi follow-up"
+requires-python = ">=3.8"
+dependencies = [
+    "numpy",
+    "pandas",
+    "astropy",
+    "matplotlib",
+    "casatasks",
+    "casatools",
+    "bdsf",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["brightpipe*"]
