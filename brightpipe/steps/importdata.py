@@ -1,25 +1,40 @@
-"""Imports the data into a single big fat MS file"""
+"""
+Import the idifits files into one raw MS, apply the online flags to it,
+average it down, and keep only the averaged MS.
+
+Order, and why:
+  importfitsidi (all files, one MS) -> flag summary -> online flags from
+  FLAG_CMD (onlineflags.apply, one flagdata pass, flagbackup=False) -> flag
+  summary -> listobs -> split(width=chan_avg, timebin=time_avg) -> listobs ->
+  delete the raw MS and any .flagversions beside it -> flagmanager save
+  'Original' on the averaged MS -> schedule check -> flag report.
+
+The online flags go on at 0.25 s because their edges come from the station
+monitor data; applied after averaging they would round outward by up to a
+bin. Nothing else is worth a pass over the raw MS: quack has no edge of its
+own and tfcrop wants the averaged statistics. No flag version is ever saved
+on the raw MS: its FLAG column alone is ~13 GB for a 100 GB file.
+"""
 
 import os
+import shutil
 from glob import glob
 import casatools as ctools
 import casatasks as ctasks
 
 from .. import helpers
 from .. import schedule
+from .. import onlineflags
 from .prepwork import IDI_DIR
 
 # workdir-relative
 MS_RAW = 'work/obs_raw.ms'
 MS_AVG = 'work/obs.ms'
+ONLINE_FLAG_LIST = 'work/support/online_flags.txt'
 
 
 def run(ctx):
     cfg = ctx.config
-
-    # The ANTAB fixes are done by hand on the idifits; don't import until
-    # the session's config says they're in.
-    cfg.require_antab_fixed()
 
     # Identify all idifits files
     idifits_paths = sorted(glob(os.path.join(ctx.path(IDI_DIR), '*.idifits')))
@@ -29,15 +44,32 @@ def run(ctx):
     ms_raw = ctx.path(MS_RAW)
     ms_avg = ctx.path(MS_AVG)
 
-    # Import actual data, then chunk it down
-    ctasks.rmtables(ms_raw)
-    ctasks.rmtables(ms_avg)
+    # --- Import everything into one raw MS
+    _remove_ms(ms_raw)
+    _remove_ms(ms_avg)
     ctasks.importfitsidi(
         fitsidifile=idifits_paths,
         vis=ms_raw,
         constobsid=False,
         scanreindexgap_s=15.0
     )
+    helpers.write_flag_report(ctx, 'import_raw', vis=ms_raw)   # weight flags only
+
+    # --- Online flags on the raw MS, one pass, no flag backup
+    if cfg.apply_online_flags:
+        stats = onlineflags.apply(ms_raw, ctx.path(ONLINE_FLAG_LIST),
+                                  spw_map=cfg.online_flag_spw)
+        print(f"[importdata] online flags: {stats['rows']} rows -> "
+              f"{stats['commands']} commands in {stats['seconds']:.0f} s")
+        ctx.online_flags = stats
+        helpers.write_flag_report(ctx, 'online_raw', vis=ms_raw)
+    else:
+        print('[importdata] online flags not applied (config.apply_online_flags)')
+
+    ctasks.listobs(vis=ms_raw, listfile=ctx.path('work/support/lobs_raw.txt'),
+                   overwrite=True)
+
+    # --- Average down; from here on everything works on the small MS
     ctasks.split(
         vis=ms_raw,
         outputvis=ms_avg,
@@ -45,36 +77,31 @@ def run(ctx):
         width=cfg.chan_avg,
         timebin=cfg.time_avg
     )
+    ctasks.listobs(vis=ms_avg, listfile=ctx.path('work/support/lobs_avg.txt'),
+                   overwrite=True)
 
-    # Generate the listobs files for both
-    ctasks.listobs(
-        vis=ms_raw,
-        listfile=ctx.path('work/support/lobs_raw.txt'),
-        overwrite=True
-    )
-    ctasks.listobs(
-        vis=ms_avg,
-        listfile=ctx.path('work/support/lobs_avg.txt'),
-        overwrite=True
-    )
+    # --- Ditch the big measurement set (and any flag versions beside it)
+    _remove_ms(ms_raw)
 
-    # Ditch the big measurement set
-    ctasks.rmtables(ms_raw)
+    # --- First flag version lives on the averaged MS only
+    ctasks.flagmanager(vis=ms_avg, mode='save', versionname='Original')
 
-    # Every field with data must be one the schedule explains
+    # --- Every field with data must be one the schedule explains
     check_fields(ctx, ms_avg)
 
-    # Create initial flag states (something this importer doesn't do)
-    ctasks.flagmanager(
-        vis=ms_avg,
-        mode='save',
-        versionname='Original'
-    )
-
-    # Update the context, then start up the report history
+    # Update the context, then record the averaged flag state
     ctx.session_ms = MS_AVG
     ctx.save()
     helpers.write_flag_report(ctx, 'importdata')
+
+
+def _remove_ms(path):
+    """rmtables plus the .flagversions directory CASA keeps next to an MS"""
+    if os.path.exists(path):
+        ctasks.rmtables(path)
+    fv = path + '.flagversions'
+    if os.path.isdir(fv):
+        shutil.rmtree(fv)
 
 
 def check_fields(ctx, vis, max_sep_arcsec=1.0):

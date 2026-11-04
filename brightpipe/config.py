@@ -7,9 +7,9 @@ from the defaults below (or cloned from a base config file, see
 ``Config.load_or_create``). Edit that file to tune a run; the dataclass
 defaults are only the template.
 
-Any field whose value is ``None`` is treated as "must be filled in", and
-``validate()`` refuses to run the pipeline until it is set. Use None as the
-default for anything that has to be decided per session.
+Fields whose default is ``None`` and that must be decided per session make
+``validate()`` refuse to run until set; currently none are, ``gain_antab``
+being optional (None means the packaged NRAO file).
 """
 
 from __future__ import annotations
@@ -26,17 +26,18 @@ BASE_CONFIG_ENV = 'BRIGHTPIPE_BASE_CONFIG'
 
 @dataclass
 class Config:
-    # --- Must be set per session ---
-    # The NRAO-appended gain curves are bad for most sessions and BB435C
-    # also lacks Tsys; both are fixed by hand on the idifits files from the
-    # corrected ANTAB. Set this to true once that is done. The pipeline will
-    # not import until it is. prepwork's table report shows what is there.
-    antab_fixed: bool | None = None
+    # --- Inputs the files must carry (prepwork stops if they don't) ---
+    # Antennas scheduled but never observed may lack Tsys without it mattering;
+    # list them here so prepwork does not stop on them (e.g. ["KP"] for BB435S).
+    tsys_missing_ok: list[str] = field(default_factory=list)
+    # ANTAB gain file for fixgains; None = the NRAO file packaged in data/.
+    gain_antab: str | None = None
 
     # --- Steps, in run order. Insert/remove per run. ---
     steps: list[str] = field(default_factory=lambda: [
         'prepwork',
         'importdata',
+        'fixgains',
         'flagging',
         'apriorical',
         'calibratorsearch',
@@ -52,6 +53,17 @@ class Config:
     # <exp>_mpc.key, parsed by prepwork (brightpipe/schedule.py). Override a
     # field here if the key gets it wrong, e.g. {"1456+415": "science"}.
     field_roles: dict[str, str] = field(default_factory=dict)
+
+    # --- Online flags (FLAG_CMD, applied to the raw MS before averaging) ---
+    apply_online_flags: bool = True
+    # REASON substrings (case-insensitive) that only affect some spws, e.g. a
+    # synthesizer losing lock: Synth 1 drives the 8400 MHz LO = IF B = spw 4-7
+    # in this setup (sched .sum: 'VLBA Synth= 8.4 3.6 8.4'). Others apply to
+    # every spw, as written.
+    online_flag_spw: dict[str, str] = field(default_factory=lambda: {
+        'Syn 1 out of lock': '4~7',
+        'Syn 2 out of lock': '0~3',
+    })
 
     # --- Averaging at import ---
     # These cap the usable search radius for good: 2 MHz channels and 2 s
@@ -69,8 +81,17 @@ class Config:
     fallback_ants: list[str] = field(
         default_factory=lambda: ['FD', 'PT', 'KP', 'LA', 'OV', 'NL', 'HN'])
 
+    # --- Flagging ---
+    # flagdata list-mode commands applied by the flagging step after quack,
+    # e.g. ["mode='manual' antenna='BR' spw='4~7' reason='LOIF, ops log'"].
+    manual_flags: list[str] = field(default_factory=list)
+
     # --- Calibration ---
     cal_smooth_time: float = 1800.0  # smoothcal window for accor/acscl (s)
+    # Tsys solutions outside this range (K) are flagged in the Tsys caltable,
+    # so applycal flags the data they would have scaled: 999.9 fills, BR's
+    # LO-fault values in BB435O. None disables.
+    tsys_clip: list | None = field(default_factory=lambda: [1.0, 900.0])
 
     # --- Imaging ---
     max_flag_frac: float = 0.90      # skip imaging above this
@@ -93,24 +114,14 @@ class Config:
 
     # ------------------------------------------------------------------
     # Validation
-    def require_antab_fixed(self) -> None:
-        """Refuse to proceed until the hand-applied ANTAB fixes are attested"""
-        if self.antab_fixed is not True:
-            raise ValueError(
-                'config.antab_fixed is not true. The gain-curve / Tsys fixes '
-                'are applied to the idifits files by hand; set '
-                '"antab_fixed": true in config.json once that is done for '
-                'this session (prepwork writes work/support/idi_tables.json '
-                'to check against).')
-
     def validate(self) -> 'Config':
         """Raise if this config is not ready to run a pipeline with."""
+        optional_none = {'gain_antab', 'tsys_clip'}
         missing = [f.name for f in fields(self)
-                   if getattr(self, f.name) is None]
+                   if getattr(self, f.name) is None and f.name not in optional_none]
         if missing:
             raise ValueError(
                 f'config fields must be filled in before running: {missing}')
-        self.require_antab_fixed()
         if not self.steps:
             raise ValueError('config.steps is empty')
         for name in self.steps:

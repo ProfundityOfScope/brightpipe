@@ -14,7 +14,7 @@ dependencies = [
     "matplotlib",
     "casatasks",
     "casatools",
-    "bdsf",
+    # "bdsf",   # PyBDSF is only needed by steps/sourcefitting; install by hand when the images are good
 ]
 
 [tool.setuptools.packages.find]

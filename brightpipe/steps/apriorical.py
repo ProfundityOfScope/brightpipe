@@ -49,6 +49,13 @@ def run(ctx):
         caltype='tsys',
         uniform=False
     )
+    if cfg.tsys_clip:
+        # Tsys outside the range -> solution flagged -> that data flagged at
+        # applycal. Catches 999.9 fills and LO-fault values.
+        lo, hi = cfg.tsys_clip
+        ctasks.flagdata(vis=tsys, mode='clip', clipminmax=[float(lo), float(hi)],
+                        datacolumn='FPARAM', flagbackup=False)
+        print(f'[apriorical] Tsys solutions outside [{lo}, {hi}] K flagged in {TSYS_FILE}')
     ctx.register(CalTable(TSYS_FILE, 'nearest,nearest', [], 'tsys'))
 
     helpers.probe_cal_flags(ctx, 'apriori')

@@ -165,6 +165,36 @@ def inspect(path):
     return report
 
 
+def check_tables(report, tsys_missing_ok=()):
+    """Problems that would break calibration later, from an inspect() report:
+    missing SYSTEM_TEMPERATURE or GAIN_CURVE tables, antennas without Tsys or
+    without a gain-curve row. Returns a list of strings (empty = fine).
+    Antennas in ``tsys_missing_ok`` (scheduled but never observed) are not
+    reported; the post-import schedule check still requires Tsys for every
+    antenna that has data."""
+    problems = []
+    ok = {str(a).strip().upper() for a in tsys_missing_ok}
+    ants = list(report['antennas'].values())
+    ts = report.get('tsys')
+    if ts is None:
+        problems.append('no SYSTEM_TEMPERATURE table (append the Tsys ANTAB to the file by hand)')
+    else:
+        missing = [a for a in ts.get('missing_antennas', []) if a.upper() not in ok]
+        nogood = [a for a, e in ts['antennas'].items() if 'min' not in e and a.upper() not in ok]
+        if missing:
+            problems.append(f'no Tsys for {", ".join(missing)}')
+        if nogood:
+            problems.append(f'Tsys present but no usable values for {", ".join(nogood)}')
+    gc = report.get('gain_curve')
+    if gc is None:
+        problems.append('no GAIN_CURVE table (fixgains rewrites rows, it cannot create them)')
+    else:
+        missing = [a for a in gc.get('missing_antennas', []) if a.upper() not in ok]
+        if missing:
+            problems.append(f'no gain-curve row for {", ".join(missing)}')
+    return problems
+
+
 def summary(report):
     """Human-readable few-line summary of an inspect() report"""
     lines = [report['file']]

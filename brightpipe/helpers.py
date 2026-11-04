@@ -21,10 +21,11 @@ def flag_summary(vis: str) -> dict:
     } if s else {}
 
 
-def write_flag_report(ctx, stage):
-    """Append a tagged flag snapshot of the session MS to the report history"""
+def write_flag_report(ctx, stage, vis=None):
+    """Append a tagged flag snapshot of ``vis`` (default: the session MS) to
+    the report history"""
     path = ctx.path(FLAGREPORT)
-    entry = {'stage': stage, **flag_summary(ctx.ms)}
+    entry = {'stage': stage, **flag_summary(vis or ctx.ms)}
 
     history = []
     if os.path.exists(path):
