@@ -9,7 +9,10 @@ printed and written to work/support/gaincurve.txt. This is the one sanctioned
 table-tool write in the pipeline: a few hundred numbers, inspectable.
 """
 
+REQUIRES = ('importdata',)   # steps that must be complete before this one runs
+
 import os
+import hashlib
 import numpy as np
 import casatools as ctools
 
@@ -49,6 +52,7 @@ def run(ctx):
         raise ValueError(f'{antab} is valid {parsed["valid"][0]} to {parsed["valid"][1]}; '
                          f'this session was observed {obs_date}. Point config.gain_antab '
                          f'at the right NRAO gain file.')
+    # (antab is only ever printed by basename from here on)
 
     gc = os.path.join(vis, 'GAIN_CURVE')
     if not os.path.exists(gc):
@@ -86,7 +90,10 @@ def run(ctx):
     finally:
         tb.close()
 
-    lines = [f'GAIN_CURVE of {os.path.basename(vis)} rewritten from {antab}',
+    with open(antab, 'rb') as f:
+        digest = hashlib.sha256(f.read()).hexdigest()[:12]
+    lines = [f'GAIN_CURVE of {os.path.basename(vis)} rewritten from '
+             f'{os.path.basename(antab)} (sha256 {digest})',
              f'observed {obs_date}; ANTAB valid {parsed["valid"]}',
              f'{n} rows',
              f'{"ant":4} {"spw":>3} {"MHz":>8} {"row":>4} {"dpfu_before":>11} {"dpfu_after":>10}  antab_range       gain_before -> gain_after']
@@ -102,5 +109,6 @@ def run(ctx):
         f.write(report + '\n')
     print(report)
     print(f'[fixgains] report -> {REPORT}')
-    ctx.gain_antab_used = os.path.abspath(antab)
+    # identify the file without recording where it lives
+    ctx.gain_antab_used = {'file': os.path.basename(antab), 'sha256': digest}
     ctx.save()

@@ -1,7 +1,8 @@
 """Perform the bandpass and ACSCL calibration"""
 
+REQUIRES = ('globalfringefit',)   # steps that must be complete before this one runs
+
 import numpy as np
-import casatools as ctools
 import casatasks as ctasks
 
 from .. import helpers
@@ -33,12 +34,8 @@ def run(ctx):
     ctx.register(CalTable(BPS_FILE, 'linear,linear', [], 'bps'))
 
     # --- Flag band edges
-    msmd = ctools.msmetadata()
-    msmd.open(vis)
-    try:
+    with helpers.open_msmd(vis) as msmd:
         n_chan = msmd.nchan(0)
-    finally:
-        msmd.close()
     edge = int(2**np.floor(np.log2(0.1*n_chan)))
     ctx.edges_flagged = f'*:0~{edge-1};{n_chan-edge}~{n_chan-1}'
 

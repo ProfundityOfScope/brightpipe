@@ -31,7 +31,7 @@ class PipelineContext:
 
     # attributes that are not free-form reduction state
     _RESERVED = {'workdir', 'state_path', 'config_path', 'config',
-                 'caltables', 'status'}
+                 'caltables', 'status', 'fields'}
 
     def __init__(self, workdir, config=None, caltables=None, status=None,
                  extra=None):
@@ -74,11 +74,20 @@ class PipelineContext:
     # ------------------------------------------------------------------
     # field roles, from the schedule prepwork parsed out of the <exp>_mpc.key
     def _fields(self):
-        fields = getattr(self, 'fields', None)
-        if not fields:
-            raise RuntimeError('ctx.fields is not set; run prepwork first '
-                               '(it parses the session\'s <exp>_mpc.key)')
-        return fields
+        """The schedule table: in memory if set (tests, or just parsed by
+        prepwork), else loaded once from ``schedule_file`` (workdir-relative
+        path to prepwork's schedule.json). Never written to state.json."""
+        fields = self.__dict__.get('fields')
+        if fields:
+            return fields
+        rel = getattr(self, 'schedule_file', None) or 'work/support/schedule.json'
+        if os.path.exists(self.path(rel)):
+            with open(self.path(rel), encoding='utf-8') as f:
+                fields = json.load(f)['fields']
+            self.fields = fields
+            return fields
+        raise RuntimeError('no schedule loaded; run prepwork first (it parses the '
+                           'session\'s <exp>_mpc.key into work/support/schedule.json)')
 
     def role(self, name):
         """'science', 'amp_cal' or 'phase_cal'; None for a field the schedule

@@ -2,11 +2,36 @@
 
 import os
 import json
+from contextlib import contextmanager
 import numpy as np
 
 import casatasks as ctasks
+import casatools as ctools
 
 FLAGREPORT = 'work/support/flagreport.json'   # workdir-relative
+
+
+@contextmanager
+def open_msmd(vis):
+    """``with open_msmd(vis) as msmd:`` - casatools' msmetadata has no
+    context protocol of its own; this closes it whatever happens."""
+    msmd = ctools.msmetadata()
+    msmd.open(vis)
+    try:
+        yield msmd
+    finally:
+        msmd.close()
+
+
+@contextmanager
+def open_table(path, nomodify=True):
+    """``with open_table(path) as tb:`` - same for the table tool."""
+    tb = ctools.table()
+    tb.open(path, nomodify=nomodify)
+    try:
+        yield tb
+    finally:
+        tb.close()
 
 
 def flag_summary(vis: str) -> dict:
@@ -18,32 +43,48 @@ def flag_summary(vis: str) -> dict:
                     for k, v in s['antenna'].items()},
         'spw': {str(k): float(v['flagged']/v['total'])
                 for k, v in s['spw'].items()},
+        'scan': {str(k): float(v['flagged']/v['total'])
+                 for k, v in s.get('scan', {}).items()},
+        'field': {str(k): float(v['flagged']/v['total'])
+                  for k, v in s.get('field', {}).items()},
     } if s else {}
 
 
-def write_flag_report(ctx, stage, vis=None):
-    """Append a tagged flag snapshot of ``vis`` (default: the session MS) to
-    the report history"""
-    path = ctx.path(FLAGREPORT)
-    entry = {'stage': stage, **flag_summary(vis or ctx.ms)}
+def _read_flag_report(path):
+    if not os.path.exists(path):
+        return []
+    try:
+        with open(path, encoding='utf-8') as f:
+            history = json.load(f)
+        return history if isinstance(history, list) else []
+    except (json.JSONDecodeError, ValueError):
+        return []
 
-    history = []
-    if os.path.exists(path):
-        try:
-            with open(path, encoding='utf-8') as f:
-                history = json.load(f)
-            if not isinstance(history, list):
-                history = []
-        except (json.JSONDecodeError, ValueError):
-            history = []
 
-    history.append(entry)
-
+def _write_flag_history(path, history):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + '.tmp'
     with open(tmp, 'w', encoding='utf-8') as f:
         json.dump(history, f, indent=2)
     os.replace(tmp, path)
+
+
+def drop_flag_stages(ctx, stages):
+    """Remove earlier report entries for ``stages`` (a step about to rerun
+    calls this so the history stays one entry per stage)."""
+    path = ctx.path(FLAGREPORT)
+    history = [e for e in _read_flag_report(path) if e.get('stage') not in set(stages)]
+    _write_flag_history(path, history)
+
+
+def write_flag_report(ctx, stage, vis=None):
+    """Append a tagged flag snapshot of ``vis`` (default: the session MS) to
+    the report history, replacing an earlier entry of the same stage."""
+    path = ctx.path(FLAGREPORT)
+    entry = {'stage': stage, **flag_summary(vis or ctx.ms)}
+    history = [e for e in _read_flag_report(path) if e.get('stage') != stage]
+    history.append(entry)
+    _write_flag_history(path, history)
 
 
 def probe_cal_flags(ctx, stage):

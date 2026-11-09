@@ -12,12 +12,15 @@ the best refant/scan combo to use for SBD, using these metrics:
 Once a good setup is found, we record it and then do the SBD.
 """
 
+REQUIRES = ('apriorical',)   # steps that must be complete before this one runs
+
 import os
 import numpy as np
 import pandas as pd
 import casatools as ctools
 import casatasks as ctasks
 
+from .. import helpers, plots
 from ..context import CalTable
 
 # workdir-relative
@@ -33,16 +36,12 @@ def run(ctx):
     search_tb = ctx.path(SEARCH_TB)
     sbd_file = ctx.path(SBD_FILE)
 
-    msmd = ctools.msmetadata()
-    msmd.open(vis)
-    try:
+    with helpers.open_msmd(vis) as msmd:
         ant_names = msmd.antennanames()
         ant_id = {name: i for i, name in enumerate(ant_names)}
         scan_field = {s: msmd.namesforfields(msmd.fieldsforscan(s))[0]
                       for s in msmd.scannumbers()}
         scan_ants = {s: set(msmd.antennasforscan(s)) for s in scan_field}
-    finally:
-        msmd.close()
 
     # Calibrator scans in the interior
     scans = np.array(sorted(scan_field))
@@ -72,7 +71,7 @@ def run(ctx):
                         globalsolve=False,
                         append=os.path.exists(search_tb),
                         parang=True,
-                        **ctx.apply_args()
+                        **ctx.apply_args(exclude=('sbd', 'gff'))  # rerun: not our own tables
                     )
                 except RuntimeError as e:
                     print(f'[search] {ant}/{sb}/scan{scan}: {e}')
@@ -147,7 +146,9 @@ def run(ctx):
             append=os.path.exists(sbd_file),
             globalsolve=True,
             parang=True,
-            **ctx.apply_args()
+            **ctx.apply_args(exclude=('sbd', 'gff'))  # rerun: not our own tables
         )
     ctx.register(CalTable(SBD_FILE, 'nearest', [], 'sbd'))
     ctx.save()
+
+    plots.make_all(ctx, which=['sbd'])

@@ -16,6 +16,8 @@ own and tfcrop wants the averaged statistics. No flag version is ever saved
 on the raw MS: its FLAG column alone is ~13 GB for a 100 GB file.
 """
 
+REQUIRES = ('prepwork',)   # steps that must be complete before this one runs
+
 import os
 import shutil
 from glob import glob
@@ -61,13 +63,13 @@ def run(ctx):
                                   spw_map=cfg.online_flag_spw)
         print(f"[importdata] online flags: {stats['rows']} rows -> "
               f"{stats['commands']} commands in {stats['seconds']:.0f} s")
+        stats['listfile'] = ONLINE_FLAG_LIST      # workdir-relative in state
         ctx.online_flags = stats
         helpers.write_flag_report(ctx, 'online_raw', vis=ms_raw)
     else:
         print('[importdata] online flags not applied (config.apply_online_flags)')
 
-    ctasks.listobs(vis=ms_raw, listfile=ctx.path('work/support/lobs_raw.txt'),
-                   overwrite=True)
+    _listobs(ctx, ms_raw, 'work/support/lobs_raw.txt')
 
     # --- Average down; from here on everything works on the small MS
     ctasks.split(
@@ -77,8 +79,7 @@ def run(ctx):
         width=cfg.chan_avg,
         timebin=cfg.time_avg
     )
-    ctasks.listobs(vis=ms_avg, listfile=ctx.path('work/support/lobs_avg.txt'),
-                   overwrite=True)
+    _listobs(ctx, ms_avg, 'work/support/lobs_avg.txt')
 
     # --- Ditch the big measurement set (and any flag versions beside it)
     _remove_ms(ms_raw)
@@ -95,6 +96,18 @@ def run(ctx):
     helpers.write_flag_report(ctx, 'importdata')
 
 
+def _listobs(ctx, vis, rel_out):
+    """listobs to a workdir-relative file, with the MS named relative to the
+    workdir in the header instead of by its absolute path"""
+    out = ctx.path(rel_out)
+    ctasks.listobs(vis=vis, listfile=out, overwrite=True)
+    with open(out, encoding='utf-8', errors='replace') as f:
+        text = f.read()
+    text = text.replace(ctx.workdir + os.sep, '').replace(ctx.workdir, '.')
+    with open(out, 'w', encoding='utf-8') as f:
+        f.write(text)
+
+
 def _remove_ms(path):
     """rmtables plus the .flagversions directory CASA keeps next to an MS"""
     if os.path.exists(path):
@@ -108,10 +121,8 @@ def check_fields(ctx, vis, max_sep_arcsec=1.0):
     """Raise if the MS has a field with data that neither the schedule
     (ctx.fields) nor config.field_roles explains; warn when a field's phase
     center is more than ``max_sep_arcsec`` from the key-file position."""
-    msmd = ctools.msmetadata()
     qa = ctools.quanta()
-    msmd.open(vis)
-    try:
+    with helpers.open_msmd(vis) as msmd:
         ids = sorted(set(msmd.fieldsforscans(msmd.scannumbers())))
         names = list(msmd.namesforfields(ids))
         centers = {}
@@ -119,8 +130,6 @@ def check_fields(ctx, vis, max_sep_arcsec=1.0):
             pc = msmd.phasecenter(i)
             centers[n] = (qa.convert(pc['m0'], 'deg')['value'] % 360,
                           qa.convert(pc['m1'], 'deg')['value'])
-    finally:
-        msmd.close()
 
     bad = schedule.unexplained_fields(ctx.fields, names, ctx.config.field_roles)
     if bad:

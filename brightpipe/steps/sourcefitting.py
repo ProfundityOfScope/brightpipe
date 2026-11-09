@@ -6,6 +6,8 @@ normalized data rows appended to a session catalog, for later sucking up into
 a big table of candidates
 """
 
+REQUIRES = ('imaging',)   # steps that must be complete before this one runs
+
 import csv
 import numpy as np
 import bdsf

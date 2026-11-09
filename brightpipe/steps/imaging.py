@@ -1,5 +1,7 @@
 """Make some quick lightly cleaned images"""
 
+REQUIRES = ('applysplit',)   # steps that must be complete before this one runs
+
 import os
 import casatasks as ctasks
 

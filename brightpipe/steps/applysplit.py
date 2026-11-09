@@ -8,6 +8,8 @@ imaging run and potentially self-calibration.
 Paths recorded in ctx.sources are workdir-relative; use ctx.path() on them.
 """
 
+REQUIRES = ('bandpass',)   # steps that must be complete before this one runs
+
 import os
 import numpy as np
 import casatools as ctools
@@ -46,13 +48,9 @@ def run(ctx):
     ctasks.flagmanager(vis=vis, mode='save', versionname='postcal')
 
     # --- Enumerate fields from MS
-    msmd = ctools.msmetadata()
-    msmd.open(vis)
-    try:
+    with helpers.open_msmd(vis) as msmd:
         field_ids = msmd.fieldsforscans(msmd.scannumbers())
         fields = sorted(set(msmd.namesforfields(field_ids)))
-    finally:
-        msmd.close()
 
     # --- Split every (field, subband), measure, record
     su = ctools.synthesisutils()
@@ -124,12 +122,8 @@ def run(ctx):
 
 
 def _phasecenter(vis, field_id=0):
-    msmd = ctools.msmetadata()
-    msmd.open(vis)
-    try:
+    with helpers.open_msmd(vis) as msmd:
         pc = msmd.phasecenter(field_id)
-    finally:
-        msmd.close()
     qa = ctools.quanta()
     ra = qa.convert(pc['m0'], 'deg')['value'] % 360
     dec = qa.convert(pc['m1'], 'deg')['value']
@@ -137,12 +131,8 @@ def _phasecenter(vis, field_id=0):
 
 
 def _frequencies(vis):
-    msmd = ctools.msmetadata()
-    msmd.open(vis)
-    try:
+    with helpers.open_msmd(vis) as msmd:
         freqs = np.array([msmd.meanfreq(i) for i in range(msmd.nspw())])
-    finally:
-        msmd.close()
     return freqs
 
 
@@ -150,17 +140,13 @@ def _cell_mas(vis, cfg):
     """Image cell size (mas) from the longest unflagged projected baseline:
     beam ~ beam_factor * lambda / B_max, cell = beam / pixels_per_beam.
     Returns None if nothing is unflagged."""
-    tb = ctools.table()
-    tb.open(vis)
-    try:
+    with helpers.open_table(vis) as tb:
         flag = tb.getcol('FLAG')
         good = ~np.all(flag, axis=(0, 1))
         if not good.any():
             return None
         uv = tb.getcol('UVW')[:2, good]
         max_bl = np.max(np.hypot(uv[0], uv[1]))
-    finally:
-        tb.close()
 
     freqs = _frequencies(vis)
     beam_rad = cfg.beam_factor * (2.99792458e8 / freqs) / max_bl

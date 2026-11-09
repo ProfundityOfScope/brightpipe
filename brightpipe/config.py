@@ -80,18 +80,21 @@ class Config:
         default_factory=lambda: ['FD', 'PT', 'KP', 'LA'])
     fallback_ants: list[str] = field(
         default_factory=lambda: ['FD', 'PT', 'KP', 'LA', 'OV', 'NL', 'HN'])
-
     # --- Flagging ---
     # flagdata list-mode commands applied by the flagging step after quack,
-    # e.g. ["mode='manual' antenna='BR' spw='4~7' reason='LOIF, ops log'"].
+    # e.g. ["mode='manual' antenna='BR&&*' spw='4~7' reason='LOIF, ops log'"].
+    # Use 'X&&*' to include the autocorrelations (accor reads them); a bare
+    # antenna='X' flags cross-correlations only.
     manual_flags: list[str] = field(default_factory=list)
 
     # --- Calibration ---
     cal_smooth_time: float = 1800.0  # smoothcal window for accor/acscl (s)
-    # Tsys solutions outside this range (K) are flagged in the Tsys caltable,
-    # so applycal flags the data they would have scaled: 999.9 fills, BR's
-    # LO-fault values in BB435O. None disables.
-    tsys_clip: list | None = field(default_factory=lambda: [1.0, 900.0])
+    # Optional [min, max] in K: Tsys solutions outside it are flagged in the
+    # Tsys caltable so applycal drops the data they would scale. Off by
+    # default (2026-11-08): a hot receiver is still a measurement and is
+    # handled by the amplitude scale and the weights; faulty IFs are judged
+    # from the ops log and the accor/Tsys plots and go in manual_flags.
+    tsys_clip: list | None = None
 
     # --- Imaging ---
     max_flag_frac: float = 0.90      # skip imaging above this

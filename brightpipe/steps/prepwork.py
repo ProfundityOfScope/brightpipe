@@ -8,6 +8,8 @@ working directories, parse the key into ``ctx.fields`` and write the reports.
 Nothing here touches the contents of any file.
 """
 
+REQUIRES = ()   # steps that must be complete before this one runs
+
 import os
 import json
 import shutil
@@ -17,10 +19,10 @@ from .. import idi
 from .. import schedule
 
 IDI_DIR = 'work/idifiles'
-KEY_DIR = 'work/schedule'
+KEY_DIR = 'work/support'                          # the <exp>_mpc.key lives with the reports
 IDI_REPORT = 'work/support/idi_tables.json'       # workdir-relative
 SCHEDULE_REPORT = 'work/support/schedule.json'    # workdir-relative
-DIRS = [IDI_DIR, KEY_DIR, 'work/support', 'work/calibration']
+DIRS = [IDI_DIR, 'work/support', 'work/calibration']
 
 
 def run(ctx):
@@ -80,7 +82,8 @@ def run(ctx):
     if code and key['experiment'] and key['experiment'].upper() != code.upper():
         print(f'[prepwork] warning: key file is for {key["experiment"]}, the idifits files are {code}')
     ctx.schedule_key = os.path.relpath(key_path, ctx.workdir)
-    ctx.fields = fields
+    ctx.schedule_file = SCHEDULE_REPORT
+    ctx.fields = fields            # in-memory cache; state.json keeps the path
     print(f'[prepwork] schedule {os.path.basename(key_path)}:')
     print(schedule.summary(fields))
 

@@ -1,9 +1,12 @@
 """Flags the newly imported data"""
 
+REQUIRES = ('importdata',)   # steps that must be complete before this one runs
+
 import os
 import casatasks as ctasks
 
 from .. import helpers
+from .. import plots
 
 MANUAL_LIST = 'work/support/manual_flags.txt'   # workdir-relative
 
@@ -15,10 +18,11 @@ def run(ctx):
     versions = ctasks.flagmanager(vis=vis, mode='list') or {}
     names = {v['name'] for k, v in versions.items() if isinstance(k, int)}
 
-    # We want only "MS" and "Original"
+    # We want only "MS" and "Original"; a rerun starts from the import state
     ctasks.flagmanager(vis=vis, mode='restore', versionname='Original')
     for name in names - {'Original'}:
         ctasks.flagmanager(vis=vis, mode='delete', versionname=name)
+    helpers.drop_flag_stages(ctx, ['quack', 'manual', 'tfcrop'])
 
     # Quack. Flagging the first and last few seconds of each scan.
     ctasks.flagdata(
@@ -70,3 +74,4 @@ def run(ctx):
     helpers.write_flag_report(ctx, 'tfcrop')
 
     ctx.save()
+    plots.make_all(ctx, which=['flags_by_stage', 'flags_vs_time'])

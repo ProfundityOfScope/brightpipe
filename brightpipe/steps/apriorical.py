@@ -1,8 +1,11 @@
 """Perform the basic calibrations"""
 
+REQUIRES = ('fixgains', 'flagging')   # steps that must be complete before this one runs
+
 import casatasks as ctasks
 
 from .. import helpers
+from .. import plots
 from ..context import CalTable
 
 # workdir-relative
@@ -59,3 +62,4 @@ def run(ctx):
     ctx.register(CalTable(TSYS_FILE, 'nearest,nearest', [], 'tsys'))
 
     helpers.probe_cal_flags(ctx, 'apriori')
+    plots.make_all(ctx, which=['flags_by_stage', 'tsys', 'accor'])
