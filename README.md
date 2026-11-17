@@ -1,29 +1,95 @@
-# BRIGHTPIPE
+# brightpipe
 
-This is a little package mainly meant to be useful in reducing a single dataset, although reasonably it could be extended to others.
+A CASA pipeline for the BrightOnes VLBA survey (project BB435): phase-referenced
+snapshots of VLASS sources inside Fermi error ellipses, 16 sessions of about
+60 fields each. One session directory in, calibrated splits, images,
+detection tables and diagnostic plots out. The intended amount of human work
+per session is reading `summary.md` and the plots, maybe adding a flag line
+to `config.json`, and rerunning once.
 
-Steps in reduction are split out individually so a user can interrogate the data manually at any stage they like, or just let the pipeline do its thing and speedrun the entire process. Install brightpipe into your local CASA and then you can do stuff like this
+## Install and run
 
-```python
-from brightpipe.context import PipelineContext
-from brightpipe.steps import importdata
+Monolithic CASA 6.7 (its Python 3.12); numpy, astropy and matplotlib come
+with it. PyBDSF is optional (the catalog step fits detections with it when
+present).
 
-ctx = PipelineContext.load()   # config.json + state.json from the cwd
-importdata.run(ctx)            # import the data, using existing context
+```
+<casa>/bin/python3 -m pip install -e .
+cd /data/BB435O                       # the .idifits files and the <exp>_mpc.key sit here
+<casa>/bin/python3 -m brightpipe.pipeline .                 # run every step not yet complete
+<casa>/bin/python3 -m brightpipe.pipeline . -f flagging     # rerun from a step (later products are dropped first)
+<casa>/bin/python3 -m brightpipe.pipeline . -r              # ignore state.json, keep config.json
+<casa>/bin/python3 -m brightpipe.pipeline . --fields P211P00,P274P00   # splits, images, catalog for a few fields
+<casa>/bin/python3 -m brightpipe.plots . [plot names]       # remake diagnostic plots
+<casa>/bin/python3 -m brightpipe.rollup out/ /data/BB435*   # one table set for several sessions
+python -m brightpipe.association /data/BB435O 4FGL.fits     # Fermi association of the candidates
+python -m brightpipe.idi file.idifits                       # what a FITS-IDI file carries
+python -m brightpipe.schedule bb435o_mpc.key                # what the key file says
+python tests/check.py                                       # the CASA-free checks
 ```
 
-or run everything with `python -m brightpipe.pipeline [workdir]` (`-r` ignores an existing `state.json`).
+Interactive use is the same objects: `ctx = PipelineContext.load('/data/BB435O')`,
+then `from brightpipe.steps import bandpass; bandpass.run(ctx)`.
 
-## Layout of a run
+## A session directory
 
-One working directory per observing session, with the `.idifits` files dropped in it. The first `load()` there writes a `config.json` from the defaults in `brightpipe/config.py` (or clones `$BRIGHTPIPE_BASE_CONFIG` if that points at another run's config). Edit it to tune the run; `steps` is the ordered list of step modules the pipeline executes, so a one-off step can be inserted for a single session.
-
-Everything recorded in `state.json` is relative to the working directory, so a run can be moved around or loaded from elsewhere:
-
-```python
-ctx = PipelineContext.load('/data/vlba/BB435C')
-ctx.ms                         # /data/vlba/BB435C/work/obs.ms
-ctx.path(ctx.sources['P173P00']['lower']['fits'])
+```
+BB435O/
+  config.json  state.json  summary.md
+  input/     idifits files and the sched key, staged by prepwork and never touched again
+  ms/        obs.ms and its flag versions (regenerable from input/)
+  cal/       calibration tables
+  reports/   flagreport.json, flag_suggestions.txt, schedule.json, calibratorsearch_report.txt, ...
+  plots/     calibration diagnostics and the catalog plots
+  logs/      one CASA log per run
+  splits/    <field>_<subband>.ms, deletable once imaged
+  images/    <field>_<subband>.png for every split; .fits cutouts for cleaned ones
+  catalog/   catalog_fields.csv, catalog.csv, calibrators.csv, imaging_summary.txt
 ```
 
-Steps hand CASA absolute paths via `ctx.path(...)`; anything they store back in `ctx` stays relative.
+`input/` is the only directory never deleted; `ms/` and `splits/` are the
+heavy regenerables. Everything written into `state.json` is relative to the
+session directory, so it can be moved.
+
+## config.json
+
+Written from the defaults in `brightpipe/config.py` on the first run. The
+per-session keys are `manual_flags` (flagdata list-mode lines; the pipeline
+suggests candidates in `reports/flag_suggestions.txt`), `field_roles`,
+`tsys_missing_ok`, `gain_antab`, `refant` and `sbd_scan`; `steps` lists what
+runs; the rest describes the data layout. Every settled choice is a constant
+at the top of the step that uses it. When a key changes, the next run says
+which step to rerun from.
+
+## Steps
+
+| step | does | leaves |
+|---|---|---|
+| `prepwork` | checks the IDI files (Tsys and gain curve per antenna, every source explained by the key) and stages them | `reports/idi_tables.json`, `schedule.json` |
+| `importdata` | one raw MS from all files, PHASE_CAL dropped, schedule check, online flags, averaging to 64 channels and 2 s, raw MS deleted | `ms/obs.ms`, flag version `Original` |
+| `fixgains` | per-spw DPFU from the ANTAB into the MS GAIN_CURVE table | `reports/gaincurve.txt` |
+| `flagging` | quack, `manual_flags`, tfcrop | flag versions `quack`, `manual`, `tfcrop` |
+| `apriorical` | accor, gain curve, Tsys; writes the flag suggestions | `cal/cal.{acc,gcal,tsys}`, `reports/flag_suggestions.txt` |
+| `calibratorsearch` | reference antenna and delay scan by trying every interior calibrator scan; the instrumental delay | `cal/cal.sbd`, `reports/calibratorsearch_report.txt` |
+| `globalfringefit` | fringe fit on every calibrator scan, per subband with spws combined, applied nearest in time | `cal/cal.gff` |
+| `bandpass` | bandpass on the amplitude-calibrator scans every antenna has solutions for; edge flags; ACSCL | `cal/cal.{bps,acscl}`, flag version `edges` |
+| `applysplit` | applycal, light rflag, one split per field and subband with its noise and coherence numbers | `splits/`, flag versions `applycal`, `postcal` |
+| `imaging` | natural dirty image at a cell set by the measured PSF lobe, peak statistic, boxed clean above 5 sigma | `images/`, per-split numbers in `state.json` |
+| `catalog` | PyBDSF on detections, the two bands paired per field with a class, candidates clustered, calibrator quality, summary plots | `catalog/`, `plots/{detections,rms_check,snr_hist}.png` |
+
+Each step module declares `REQUIRES` (steps it needs), `CALTABLES` and
+`FLAG_STAGES` (what it produces, dropped on a rerun from it) and, for a
+solve, `APPLIED` (the tables under it). Every step that reads the MS restores
+a named flag version first, so reruns are repeatable.
+
+## Conventions
+
+- Flags go through CASA tasks, never through writes to the FLAG column. The
+  one table-tool write is the GAIN_CURVE subtable, printed before and after.
+- Never duplicate the MS; never write absolute paths into state or reports.
+- IDI edits (a session without Tsys) are done by hand with casavlbitools
+  before the pipeline runs; `prepwork` checks and stops, it does not fix.
+- Fetch from NRAO servers sparingly.
+
+`docs/` (not tracked) holds the project notes: `project.md` (the science and
+the data), `decisions.md` (what was settled and the evidence), `TODO.md`.

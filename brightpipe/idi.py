@@ -60,6 +60,8 @@ def inspect(path):
         'name': parse_filename(path),
         'tables': [],
         'antennas': {},
+        'sources': [],
+        'flags': None,
         'uv': None,
         'tsys': None,
         'gain_curve': None,
@@ -78,6 +80,28 @@ def inspect(path):
         rdate = ag.header.get('RDATE')
         jd0 = Time(rdate, scale='utc').jd if rdate else None
         report['rdate'] = rdate
+
+        # --- source names (the schedule must explain each of them)
+        if 'SOURCE' in names:
+            source_names = []
+            for s in hdul['SOURCE'].data['SOURCE']:
+                source_names.append(str(s).strip())
+            report['sources'] = sorted(set(source_names))
+
+        # --- FLAG table: the online flags, per antenna and reason
+        if 'FLAG' in names:
+            d = hdul['FLAG'].data
+            first_ant = np.asarray(d['ANTS']).reshape(len(d), -1)[:, 0]
+            span = np.asarray(d['TIMERANG'], dtype=float).reshape(len(d), -1)
+            per_ant = {}
+            per_reason = {}
+            for i in range(len(d)):
+                name = ants.get(int(first_ant[i]), 'all')
+                reason = str(d['REASON'][i]).strip()
+                per_ant[name] = per_ant.get(name, 0) + 1
+                per_reason[reason] = per_reason.get(reason, 0) + 1
+            report['flags'] = {'rows': int(len(d)), 'antennas': per_ant, 'reasons': per_reason,
+                               'seconds': float(((span[:, 1] - span[:, 0]) * 86400.0).sum())}
 
         # --- UV_DATA span from the first and last rows only (cheap on memmap)
         if 'UV_DATA' in names:
@@ -202,6 +226,7 @@ def summary(report):
     head = (f'session {nm["session"]} BIN{nm["bin"]} SRC{nm["src"]}'
             if nm else 'name: unrecognized pattern')
     lines.append(f'  {head}; {len(report["antennas"])} antennas; '
+                 f'{len(report.get("sources", []))} sources; '
                  f'tables: {", ".join(report["tables"])}')
 
     uv = report['uv']
@@ -244,6 +269,10 @@ def summary(report):
                      f'DPFU {" ".join(dpfu)}')
 
     lines.append(f'  PHASE-CAL: {"present" if report["phase_cal"] else "absent"}')
+    fl = report.get('flags')
+    if fl:
+        reasons = ', '.join(f'{k} ({v})' for k, v in sorted(fl['reasons'].items(), key=lambda kv: -kv[1]))
+        lines.append(f'  FLAG: {fl["rows"]} rows, {fl["seconds"] / 3600:.1f} antenna-hours; {reasons}')
     return '\n'.join(lines)
 
 

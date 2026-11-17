@@ -1,33 +1,103 @@
 """
-Try to find the best calibrator to use for instrumental delays
-
-This code loops over all the scans (excluding some at the start and end) and
-does a fast fringefit for each potential choice of core antenna as reference,
-which is all dumped out to search.sbd. That file is then examined to determine
-the best refant/scan combo to use for SBD, using these metrics:
- - Number of antennas with solutions in any spw
- - Number of SNR>10 solutions out of (n_ant-1)*n_spw possible
- - Median SNR of solutions
-
-Once a good setup is found, we record it and then do the SBD.
+Pick the reference antenna and the scan for the instrumental delay, then
+solve it. Every interior calibrator scan is fringe-fitted once per candidate
+refant; the (scan, refant) with the most antennas detected, then the most
+viable solutions, then the highest median SNR wins. config.refant and
+config.sbd_scan override either choice.
 """
 
-REQUIRES = ('apriorical',)   # steps that must be complete before this one runs
+REQUIRES = ('apriorical',)                                 # steps that must be complete first
+CALTABLES = ('sbd',)                                        # registered here; dropped on a rerun from this step
+APPLIED = ('accor', 'gcal', 'tsys')                         # tables pre-applied to the solves
+SEARCH_REFANTS = ('FD', 'PT', 'KP', 'LA')                   # candidates the search tries
+REFANT_ORDER = ('FD', 'PT', 'KP', 'LA', 'OV', 'NL', 'HN')   # fallbacks behind the chosen refant
+MINSNR = 10.0                                               # per-scan fits and the delay solve
+INTERIOR = (0.2, 0.8)                                       # fraction of the scan range the search covers
 
 import os
+import csv
 import numpy as np
-import pandas as pd
-import casatools as ctools
 import casatasks as ctasks
 
-from .. import helpers, plots
+from .. import flags, layout, ms, plots
 from ..context import CalTable
+from . import flagging
 
-# workdir-relative
-SEARCH_TB = 'work/calibration/search.sbd'
-SBD_FILE = 'work/calibration/cal.sbd'
-SEARCH_CSV = 'work/support/calibratorsearch.csv'
-SEARCH_REPORT = 'work/support/calibratorsearch_report.txt'
+SEARCH_TB = os.path.join(layout.CAL, 'search.sbd')
+SBD_FILE = layout.caltable('sbd')
+SEARCH_CSV = layout.report('calibratorsearch.csv')
+SEARCH_REPORT = layout.report('calibratorsearch_report.txt')
+
+
+def refant_priority(chosen, present):
+    """fringefit refant string: the chosen antenna, then REFANT_ORDER
+    restricted to the antennas present"""
+    rest = [a for a in REFANT_ORDER if a in present and a != chosen]
+    return ','.join([chosen] + rest)
+
+
+def search_scans(scans, is_calibrator):
+    """Calibrator scans in the interior of the run"""
+    last = max(scans)
+    lo, hi = INTERIOR[0] * last, INTERIOR[1] * last
+    return [s for s in sorted(scans) if lo < s < hi and is_calibrator(scans[s]['field'])]
+
+
+def score(table):
+    """(scan, refant) -> antennas detected, viable solutions, median and
+    minimum SNR, and the per-(spw, antenna) SNRs, from the search table"""
+    with ms.open_table(table) as tb:
+        scan = tb.getcol('SCAN_NUMBER')
+        ant = tb.getcol('ANTENNA1')
+        ref = tb.getcol('ANTENNA2')
+        spw = tb.getcol('SPECTRAL_WINDOW_ID')
+        snr = tb.getcol('SNR')[0, 0]
+    fits = {}
+    for i in range(scan.size):
+        if ant[i] == ref[i]:
+            continue
+        fits.setdefault((int(scan[i]), int(ref[i])), []).append((int(spw[i]), int(ant[i]), float(snr[i])))
+    scores = {}
+    for key, rows in fits.items():
+        snrs = [s for _, _, s in rows]
+        viable = [(sp, a) for sp, a, s in rows if s > MINSNR]
+        scores[key] = {'n_antennas': len({a for _, a in viable}),
+                       'n_viable': len(viable),
+                       'median_snr': float(np.median(snrs)),
+                       'min_snr': float(min(snrs)),
+                       'rows': rows}
+    return scores
+
+
+def ranked(scores):
+    """(scan, refant) keys, best first"""
+    return sorted(scores, key=lambda k: (-scores[k]['n_antennas'], -scores[k]['n_viable'],
+                                         -scores[k]['median_snr']))
+
+
+def write_report(ctx, scores, order, names):
+    with open(ctx.path(SEARCH_CSV), 'w', newline='', encoding='utf-8') as f:
+        w = csv.writer(f)
+        w.writerow(['scan', 'refant', 'spw', 'antenna', 'snr', 'viable'])
+        for (scan, ref), s in scores.items():
+            for spw, ant, snr in s['rows']:
+                w.writerow([scan, names[ref], spw, names[ant], f'{snr:.1f}', int(snr > MINSNR)])
+    lines = [f'{"scan":>4} {"refant":6} {"n_ant":>5} {"n_viable":>8} {"median_snr":>10} {"min_snr":>7}']
+    for scan, ref in order:
+        s = scores[(scan, ref)]
+        lines.append(f'{scan:4d} {names[ref]:6} {s["n_antennas"]:5d} {s["n_viable"]:8d} '
+                     f'{s["median_snr"]:10.1f} {s["min_snr"]:7.1f}')
+    for scan, ref in order[:3]:
+        lines.append('')
+        lines.append(f'refant={names[ref]} scan={scan}: SNR per spw and antenna')
+        by_spw = {}
+        for spw, ant, snr in scores[(scan, ref)]['rows']:
+            by_spw.setdefault(spw, {})[names[ant]] = snr
+        for spw in sorted(by_spw):
+            cells = ' '.join(f'{a}={v:.0f}' for a, v in sorted(by_spw[spw].items()))
+            lines.append(f'  spw {spw}: {cells}')
+    with open(ctx.path(SEARCH_REPORT), 'w', encoding='utf-8') as f:
+        f.write('\n'.join(lines) + '\n')
 
 
 def run(ctx):
@@ -35,120 +105,62 @@ def run(ctx):
     cfg = ctx.config
     search_tb = ctx.path(SEARCH_TB)
     sbd_file = ctx.path(SBD_FILE)
+    # Solve on the flagging step's flags, whatever a later step left behind
+    flags.restore_flags(vis, flagging.FLAG_VERSION)
 
-    with helpers.open_msmd(vis) as msmd:
-        ant_names = msmd.antennanames()
-        ant_id = {name: i for i, name in enumerate(ant_names)}
-        scan_field = {s: msmd.namesforfields(msmd.fieldsforscan(s))[0]
-                      for s in msmd.scannumbers()}
-        scan_ants = {s: set(msmd.antennasforscan(s)) for s in scan_field}
+    with ms.open_msmd(vis) as msmd:
+        names = list(msmd.antennanames())
+    scans = ms.scan_info(vis)
+    refants = [cfg.refant] if cfg.refant else [a for a in SEARCH_REFANTS if a in names]
+    cal_scans = [int(cfg.sbd_scan)] if cfg.sbd_scan else search_scans(scans, ctx.is_calibrator)
+    for a in refants:
+        if a not in names:
+            raise ValueError(f'[search] refant {a} is not in this MS ({", ".join(names)})')
 
-    # Calibrator scans in the interior
-    scans = np.array(sorted(scan_field))
-    lo, hi = scans.max() * 0.2, scans.max() * 0.8
-    cal_scans = [s for s in scans
-                 if lo < s < hi
-                 and ctx.is_calibrator(scan_field[s])]
+    if cfg.refant and cfg.sbd_scan:
+        ctx.refant = cfg.refant
+        ctx.sbd_scan = str(cfg.sbd_scan)
+        ctx.search = {'overridden': True, 'ranked': []}
+        print(f'[search] refant={ctx.refant} scan={ctx.sbd_scan} from config')
+    else:
+        ctasks.rmtables(search_tb)
+        failed = 0
+        for ant in refants:
+            present = [s for s in cal_scans if names.index(ant) in scans[s]['ants']]
+            for spw in cfg.subbands.values():
+                for scan in present:
+                    try:
+                        ctasks.fringefit(vis=vis, caltable=search_tb, spw=spw, scan=str(scan),
+                                         solint='inf', zerorates=True, refant=ant, minsnr=MINSNR,
+                                         globalsolve=False, append=os.path.exists(search_tb),
+                                         parang=True, **ctx.apply_args(include=APPLIED))
+                    except RuntimeError:          # no fringe on this scan for this refant
+                        failed += 1
+        if not os.path.exists(search_tb):
+            raise RuntimeError('[search] no fringefit solutions at all; check the calibrator scans')
+        scores = score(search_tb)
+        if not scores:
+            raise RuntimeError('[search] search table has no scorable solutions')
+        order = ranked(scores)
+        write_report(ctx, scores, order, names)
+        best_scan, best_ref = order[0]
+        ctx.refant = names[best_ref]
+        ctx.sbd_scan = str(best_scan)
+        top = []
+        for scan, ref in order[:5]:
+            s = scores[(scan, ref)]
+            top.append({'scan': scan, 'refant': names[ref], 'n_antennas': s['n_antennas'],
+                        'n_viable': s['n_viable'], 'median_snr': round(s['median_snr'], 1)})
+        ctx.search = {'overridden': False, 'ranked': top, 'fits_failed': failed}
+        print(f'[search] refant={ctx.refant} scan={ctx.sbd_scan}; {len(scores)} (scan, refant) '
+              f'combinations scored, {failed} fits found no fringe')
 
-    ctasks.rmtables(search_tb)
-    for ant in cfg.core_ants:
-        if ant not in ant_id:
-            print(f'[search] {ant} not in this MS, skipping')
-            continue
-        present = [s for s in cal_scans if ant_id[ant] in scan_ants[s]]
-        for sb, spw in cfg.subbands.items():
-            for scan in present:
-                try:
-                    ctasks.fringefit(
-                        vis=vis,
-                        caltable=search_tb,
-                        spw=spw,
-                        scan=str(scan),
-                        solint='inf',
-                        zerorates=True,
-                        refant=ant,
-                        minsnr=cfg.search_minsnr,
-                        globalsolve=False,
-                        append=os.path.exists(search_tb),
-                        parang=True,
-                        **ctx.apply_args(exclude=('sbd', 'gff'))  # rerun: not our own tables
-                    )
-                except RuntimeError as e:
-                    print(f'[search] {ant}/{sb}/scan{scan}: {e}')
-                    continue
-
-    if not os.path.exists(search_tb):
-        raise RuntimeError('[search] no fringefit solutions at all; '
-                           'check the calibrator scans and config.core_ants')
-
-    # Score the search table
-    tb = ctools.table()
-    tb.open(search_tb)
-    try:
-        df = pd.DataFrame({
-            'spw': tb.getcol('SPECTRAL_WINDOW_ID'),
-            'ant1': tb.getcol('ANTENNA1'),
-            'refant': tb.getcol('ANTENNA2'),
-            'scan': tb.getcol('SCAN_NUMBER'),
-            'snr': tb.getcol('SNR')[0, 0]
-        })
-    finally:
-        tb.close()
-
-    df = df[df['ant1'] != df['refant']]
-    df['viable'] = df['snr'] > cfg.search_minsnr
-    df.to_csv(ctx.path(SEARCH_CSV))
-
-    metrics = df.groupby(['scan', 'refant']).agg(
-        n_antennas=('ant1', lambda x: x[df.loc[x.index, 'viable']].nunique()),
-        n_viable=('viable', 'sum'),
-        median_snr=('snr', 'median'),
-        min_snr=('snr', 'min')
-    ).sort_values(
-        ['n_antennas', 'n_viable', 'median_snr'],
-        ascending=False
-    )  # type: ignore
-
-    if metrics.empty:
-        raise RuntimeError('[search] search table has no scorable solutions')
-
-    with open(ctx.path(SEARCH_REPORT), 'w') as f:
-        f.write(metrics.to_string() + '\n\n')
-        for scan, refant in metrics.head(3).index:
-            g = df[(df['scan'] == scan) & (df['refant'] == refant)]
-            piv = g.pivot_table(
-                values='snr',
-                index='spw',
-                columns='ant1',
-                aggfunc='mean'
-            )
-            f.write(f'refant={ant_names[refant]} scan={scan}\n')
-            f.write(piv.to_string() + '\n\n')
-
-    # Record the winner
-    best_scan, best_refant = metrics.index[0]
-    ctx.refant = ant_names[best_refant]
-    ctx.sbd_scan = str(best_scan)
-    print(f'[search] refant={ctx.refant} scan={ctx.sbd_scan}')
-
-    # solve sbd on that combo
     ctasks.rmtables(sbd_file)
     for spw in cfg.subbands.values():
-        ctasks.fringefit(
-            vis=vis,
-            caltable=sbd_file,
-            spw=spw,
-            scan=ctx.sbd_scan,
-            solint='inf',
-            zerorates=True,
-            refant=ctx.refant,
-            minsnr=cfg.search_minsnr,
-            append=os.path.exists(sbd_file),
-            globalsolve=True,
-            parang=True,
-            **ctx.apply_args(exclude=('sbd', 'gff'))  # rerun: not our own tables
-        )
+        ctasks.fringefit(vis=vis, caltable=sbd_file, spw=spw, scan=ctx.sbd_scan, solint='inf',
+                         zerorates=True, refant=ctx.refant, minsnr=MINSNR,
+                         append=os.path.exists(sbd_file), globalsolve=True, parang=True,
+                         **ctx.apply_args(include=APPLIED))
     ctx.register(CalTable(SBD_FILE, 'nearest', [], 'sbd'))
     ctx.save()
-
     plots.make_all(ctx, which=['sbd'])

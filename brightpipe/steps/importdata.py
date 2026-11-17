@@ -3,11 +3,17 @@ Import the idifits files into one raw MS, apply the online flags to it,
 average it down, and keep only the averaged MS.
 
 Order, and why:
-  importfitsidi (all files, one MS) -> flag summary -> online flags from
-  FLAG_CMD (onlineflags.apply, one flagdata pass, flagbackup=False) -> flag
-  summary -> listobs -> split(width=chan_avg, timebin=time_avg) -> listobs ->
+  importfitsidi (all files, one MS) -> drop PHASE_CAL -> flag summary ->
+  schedule check on the raw MS (a field the schedule cannot explain stops
+  the step here, before the slow part) -> online flags from FLAG_CMD
+  (onlineflags.apply, one flagdata pass, flagbackup=False) -> flag summary
+  -> listobs -> split(width=chan_avg, timebin=time_avg) -> listobs ->
   delete the raw MS and any .flagversions beside it -> flagmanager save
-  'Original' on the averaged MS -> schedule check -> flag report.
+  'Original' on the averaged MS -> flag report.
+
+The PHASE_CAL subtable (pulse-cal tones) goes first: nothing in CASA reads
+it, split copies every subtable in full, and on BB435O it was 872 MB of a
+1.3 GB MS, which every per-field split would have carried.
 
 The online flags go on at 0.25 s because their edges come from the station
 monitor data; applied after averaging they would round outward by up to a
@@ -16,7 +22,8 @@ own and tfcrop wants the averaged statistics. No flag version is ever saved
 on the raw MS: its FLAG column alone is ~13 GB for a 100 GB file.
 """
 
-REQUIRES = ('prepwork',)   # steps that must be complete before this one runs
+REQUIRES = ('prepwork',)                                 # steps that must be complete first
+FLAG_STAGES = ('import_raw', 'online_raw', 'importdata')   # flag-report stages this step writes
 
 import os
 import shutil
@@ -24,24 +31,23 @@ from glob import glob
 import casatools as ctools
 import casatasks as ctasks
 
-from .. import helpers
+from .. import flags, ms
+from .. import layout
 from .. import schedule
 from .. import onlineflags
-from .prepwork import IDI_DIR
 
-# workdir-relative
-MS_RAW = 'work/obs_raw.ms'
-MS_AVG = 'work/obs.ms'
-ONLINE_FLAG_LIST = 'work/support/online_flags.txt'
+MS_RAW = layout.RAW_MS
+MS_AVG = layout.SESSION_MS
+ONLINE_FLAG_LIST = layout.report('online_flags.txt')
 
 
 def run(ctx):
     cfg = ctx.config
 
     # Identify all idifits files
-    idifits_paths = sorted(glob(os.path.join(ctx.path(IDI_DIR), '*.idifits')))
+    idifits_paths = sorted(glob(ctx.path(layout.INPUT, '*.idifits')))
     if not idifits_paths:
-        raise FileNotFoundError(f'no .idifits files in {ctx.path(IDI_DIR)}')
+        raise FileNotFoundError(f'no .idifits files in {ctx.path(layout.INPUT)}')
 
     ms_raw = ctx.path(MS_RAW)
     ms_avg = ctx.path(MS_AVG)
@@ -55,21 +61,21 @@ def run(ctx):
         constobsid=False,
         scanreindexgap_s=15.0
     )
-    helpers.write_flag_report(ctx, 'import_raw', vis=ms_raw)   # weight flags only
+    if ms.drop_subtable(ms_raw, 'PHASE_CAL'):
+        print('[importdata] dropped the PHASE_CAL subtable (pulse-cal tones, unused)')
+    flags.write_flag_report(ctx, 'import_raw', vis=ms_raw)   # weight flags only
+
+    # --- Every field with data must be one the schedule explains
+    check_fields(ctx, ms_raw)
 
     # --- Online flags on the raw MS, one pass, no flag backup
-    if cfg.apply_online_flags:
-        stats = onlineflags.apply(ms_raw, ctx.path(ONLINE_FLAG_LIST),
-                                  spw_map=cfg.online_flag_spw)
-        print(f"[importdata] online flags: {stats['rows']} rows -> "
-              f"{stats['commands']} commands in {stats['seconds']:.0f} s")
-        stats['listfile'] = ONLINE_FLAG_LIST      # workdir-relative in state
-        ctx.online_flags = stats
-        helpers.write_flag_report(ctx, 'online_raw', vis=ms_raw)
-    else:
-        print('[importdata] online flags not applied (config.apply_online_flags)')
+    stats = onlineflags.apply(ms_raw, ctx.path(ONLINE_FLAG_LIST), spw_map=cfg.online_flag_spw)
+    print(f"[importdata] online flags: {stats['rows']} rows -> "
+          f"{stats['commands']} commands in {stats['seconds']:.0f} s")
+    ctx.online_flags = {'rows': stats['rows'], 'commands': stats['commands']}
+    flags.write_flag_report(ctx, 'online_raw', vis=ms_raw)
 
-    _listobs(ctx, ms_raw, 'work/support/lobs_raw.txt')
+    _listobs(ctx, ms_raw, layout.report('lobs_raw.txt'))
 
     # --- Average down; from here on everything works on the small MS
     ctasks.split(
@@ -79,21 +85,33 @@ def run(ctx):
         width=cfg.chan_avg,
         timebin=cfg.time_avg
     )
-    _listobs(ctx, ms_avg, 'work/support/lobs_avg.txt')
+    _listobs(ctx, ms_avg, layout.report('lobs_avg.txt'))
 
     # --- Ditch the big measurement set (and any flag versions beside it)
     _remove_ms(ms_raw)
 
     # --- First flag version lives on the averaged MS only
-    ctasks.flagmanager(vis=ms_avg, mode='save', versionname='Original')
-
-    # --- Every field with data must be one the schedule explains
-    check_fields(ctx, ms_avg)
+    flags.save_flags(ms_avg, 'Original')
 
     # Update the context, then record the averaged flag state
     ctx.session_ms = MS_AVG
+    ctx.observation = _observation(ms_avg)
     ctx.save()
-    helpers.write_flag_report(ctx, 'importdata')
+    flags.write_flag_report(ctx, 'importdata')
+
+
+def _observation(vis):
+    """UT start and end of an MS and the antennas that have data in it"""
+    qa = ctools.quanta()
+    with ms.open_table(vis) as tb:
+        t = tb.getcol('TIME')
+        with_data = set(tb.getcol('ANTENNA1').tolist()) | set(tb.getcol('ANTENNA2').tolist())
+    with ms.open_msmd(vis) as msmd:
+        names = list(msmd.antennanames())
+    start = qa.time(qa.quantity(float(t.min()), 's'), form='ymd')[0]
+    end = qa.time(qa.quantity(float(t.max()), 's'), form='ymd')[0]
+    return {'start': start, 'end': end, 'start_s': float(t.min()),
+            'antennas': [names[i] for i in sorted(with_data)]}
 
 
 def _listobs(ctx, vis, rel_out):
@@ -118,11 +136,11 @@ def _remove_ms(path):
 
 
 def check_fields(ctx, vis, max_sep_arcsec=1.0):
-    """Raise if the MS has a field with data that neither the schedule
-    (ctx.fields) nor config.field_roles explains; warn when a field's phase
-    center is more than ``max_sep_arcsec`` from the key-file position."""
+    """Raise if the MS has a field with data that neither the schedule nor
+    config.field_roles explains; warn when a field's phase center is more
+    than ``max_sep_arcsec`` from the key-file position."""
     qa = ctools.quanta()
-    with helpers.open_msmd(vis) as msmd:
+    with ms.open_msmd(vis) as msmd:
         ids = sorted(set(msmd.fieldsforscans(msmd.scannumbers())))
         names = list(msmd.namesforfields(ids))
         centers = {}
@@ -131,14 +149,15 @@ def check_fields(ctx, vis, max_sep_arcsec=1.0):
             centers[n] = (qa.convert(pc['m0'], 'deg')['value'] % 360,
                           qa.convert(pc['m1'], 'deg')['value'])
 
-    bad = schedule.unexplained_fields(ctx.fields, names, ctx.config.field_roles)
+    fields = ctx.schedule()
+    bad = schedule.unexplained_fields(fields, names, ctx.config.field_roles)
     if bad:
         raise RuntimeError(
             f'[importdata] fields with data that the schedule does not explain: '
             f'{bad}. Add them to config.field_roles (science/amp_cal/phase_cal) '
             f'or fix the key file, then rerun.')
     for n, (ra, dec) in centers.items():
-        info = schedule.info_of(ctx.fields, n)
+        info = schedule.info_of(fields, n)
         if info is None or info['ra'] is None:
             continue   # explained by an override only, or no catalog position
         sep = schedule.separation_arcmin(ra, dec, info['ra'], info['dec']) * 60.0

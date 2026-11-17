@@ -17,8 +17,9 @@ import numpy as np
 import casatools as ctools
 
 from .. import gains
+from .. import layout
 
-REPORT = 'work/support/gaincurve.txt'   # workdir-relative
+REPORT = layout.report('gaincurve.txt')
 
 
 def run(ctx):
@@ -110,5 +111,5 @@ def run(ctx):
     print(report)
     print(f'[fixgains] report -> {REPORT}')
     # identify the file without recording where it lives
-    ctx.gain_antab_used = {'file': os.path.basename(antab), 'sha256': digest}
+    ctx.gains = {'file': os.path.basename(antab), 'sha256': digest}
     ctx.save()

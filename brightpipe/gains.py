@@ -20,8 +20,7 @@ from __future__ import annotations
 import os
 import re
 
-PACKAGED_GAIN_FILE = os.path.join(os.path.dirname(os.path.dirname(__file__)),
-                                  'data', 'VLBA_7GHZ_GAINS.ANTAB')
+PACKAGED_GAIN_FILE = os.path.join(os.path.dirname(__file__), 'data', 'VLBA_7GHZ_GAINS.ANTAB')
 
 _DATE_RE = re.compile(r'Date Range:\s*(\d{4}-\d{2}-\d{2})\s+to\s+(\d{4}-\d{2}-\d{2})', re.I)
 _NUM = r'[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?'   # NRAO writes '3900.'
@@ -109,3 +108,64 @@ def within_validity(parsed, iso_date):
         return True
     a, b = parsed['valid']
     return a <= iso_date[:10] <= b
+
+
+def tsys_antab_from_calvlba(src, dst):
+    """Write the TSYS blocks of an NRAO cal.vlba file as a plain ANTAB: the
+    header becomes 'TSYS <ANT> FT=1.0 TIMEOFF=0 INDEX=...', data lines lose
+    their trailing comments, full-line comments stay. Returns
+    {antenna: number of rows}. casavlbitools appends the result to the IDI
+    files of a session that came without Tsys (BB435C)."""
+    with open(src, encoding='utf-8', errors='replace') as f:
+        lines = f.read().splitlines()
+    blocks = []
+    current = None
+    for line in lines:
+        m = re.match(r'^TSYS\s+(\w+)\s', line)
+        if m:
+            current = (m.group(1), [])
+            blocks.append(current)
+        elif current is not None and line.strip() == '/':
+            current = None
+        elif current is not None:
+            current[1].append(line)
+    out = [f'! TSYS blocks extracted from {os.path.basename(src)}',
+           '! Columns are the IFs in the order of the cal file IF table, one polarization.', '']
+    counts = {}
+    for ant, body in blocks:
+        rows = []
+        for line in body:
+            if line.lstrip().startswith('!'):
+                continue
+            data = line.split('!')[0].split()
+            if data:
+                rows.append(data)
+        if not rows:
+            continue
+        n_if = len(rows[0]) - 2
+        index = ','.join(f"'R{i + 1}'" for i in range(n_if))
+        out.append(f'TSYS {ant} FT=1.0 TIMEOFF=0 INDEX={index} /')
+        for line in body:
+            if line.lstrip().startswith('!'):
+                out.append(line.rstrip())
+            else:
+                data = line.split('!')[0].split()
+                if data:
+                    out.append(' '.join(data))
+        out.append('/')
+        out.append('')
+        counts[ant] = len(rows)
+    with open(dst, 'w', encoding='utf-8') as f:
+        f.write('\n'.join(out) + '\n')
+    return counts
+
+
+if __name__ == '__main__':
+    # python -m brightpipe.gains trim-tsys <cal.vlba> <out.antab>
+    import sys
+    if len(sys.argv) == 4 and sys.argv[1] == 'trim-tsys':
+        for ant, n in tsys_antab_from_calvlba(sys.argv[2], sys.argv[3]).items():
+            print(f'{ant}: {n} rows')
+    else:
+        print(__doc__)
+        print('usage: python -m brightpipe.gains trim-tsys <cal.vlba> <out.antab>')
