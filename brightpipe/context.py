@@ -1,99 +1,90 @@
 """
-Reduction state for one working directory.
+Reduction state for one session directory, kept in state.json.
 
-Path convention: everything stored in ``state.json`` (``session_ms``,
-``CalTable.table``, the ``sources`` entries) is *relative to the workdir*,
-so a run can be moved or loaded from elsewhere. Resolve to an absolute path
-with ``ctx.path(rel)`` whenever a path is handed to CASA or the filesystem;
-``ctx.ms`` does that for the session measurement set.
+Everything stored (``session_ms``, ``CalTable.table``, the ``sources``
+entries) is relative to the session directory so a run can be moved;
+``ctx.path(rel)`` makes a path absolute and ``ctx.ms`` is the session MS.
 """
 
 import os
 import json
 from dataclasses import dataclass, asdict
 
-from .config import Config
+from .config import Config, RERUN_FROM
+from . import layout
 from . import schedule
 
 
 @dataclass
 class CalTable:
-    table: str          # workdir-relative path
+    table: str          # session-relative path
     interp: str
     spwmap: list
     name: str
-    enabled: bool = True
 
 
 class PipelineContext:
     STATE_FILE = 'state.json'
     CONFIG_FILE = 'config.json'
 
-    # attributes that are not free-form reduction state
-    _RESERVED = {'workdir', 'state_path', 'config_path', 'config',
-                 'caltables', 'status', 'fields'}
+    # what the steps record, serialized under "state" in state.json
+    STATE_KEYS = ('session_id', 'session_code', 'session_ms', 'observation', 'online_flags',
+                  'gains', 'search', 'refant', 'sbd_scan', 'fringefit', 'bandpass',
+                  'edges_flagged', 'flag_suggestions', 'sources', 'durations', 'field_subset')
 
-    def __init__(self, workdir, config=None, caltables=None, status=None,
-                 extra=None):
+    def __init__(self, workdir, config=None, caltables=None, status=None, state=None):
         self.workdir = os.path.abspath(workdir)
         self.state_path = self.path(self.STATE_FILE)
         self.config_path = self.path(self.CONFIG_FILE)
         self.config = config if config is not None else Config()
         self.caltables = caltables or []
         self.status = status or {}
-        # free form reduction state the steps read/write
-        self.__dict__.update(extra or {})
+        for key in self.STATE_KEYS:
+            setattr(self, key, None)
+        self.sources = {}
+        self.durations = {}
+        for key, value in (state or {}).items():
+            if key in self.STATE_KEYS:          # older files carried more; dropped on save
+                setattr(self, key, value)
+        self.fields = None                      # the schedule table, loaded on first use
 
     def __repr__(self):
         done = sum(self.status.values())
-        total = len(self.status)
         cals = ','.join(c.name for c in self.caltables) or '-'
-        ms = getattr(self, 'session_ms', None) or '-'
         return (f'<PipelineContext {os.path.basename(self.workdir)} '
-                f'steps={done}/{total} ms={os.path.basename(str(ms))} '
-                f'cals=[{cals}]>')
+                f'steps={done}/{len(self.status)} cals=[{cals}]>')
 
     # ------------------------------------------------------------------
     # paths
     def path(self, *parts):
-        """Absolute path inside the workdir"""
+        """Absolute path inside the session directory"""
         return os.path.join(self.workdir, *parts)
-
-    def relpath(self, path):
-        """Workdir-relative form of a path, for storing in state"""
-        return os.path.relpath(path, self.workdir)
 
     @property
     def ms(self):
         """Absolute path to the session measurement set"""
-        rel = getattr(self, 'session_ms', None)
-        if rel is None:
+        if self.session_ms is None:
             raise RuntimeError('ctx.session_ms is not set; run importdata first')
-        return self.path(rel)
+        return self.path(self.session_ms)
 
     # ------------------------------------------------------------------
-    # field roles, from the schedule prepwork parsed out of the <exp>_mpc.key
-    def _fields(self):
-        """The schedule table: in memory if set (tests, or just parsed by
-        prepwork), else loaded once from ``schedule_file`` (workdir-relative
-        path to prepwork's schedule.json). Never written to state.json."""
-        fields = self.__dict__.get('fields')
-        if fields:
-            return fields
-        rel = getattr(self, 'schedule_file', None) or 'work/support/schedule.json'
-        if os.path.exists(self.path(rel)):
-            with open(self.path(rel), encoding='utf-8') as f:
-                fields = json.load(f)['fields']
-            self.fields = fields
-            return fields
-        raise RuntimeError('no schedule loaded; run prepwork first (it parses the '
-                           'session\'s <exp>_mpc.key into work/support/schedule.json)')
+    # field roles, from the key file prepwork parsed
+    def schedule(self):
+        """The schedule table: in memory when prepwork just parsed it, else
+        loaded once from prepwork's schedule.json. Never written to state.json."""
+        if self.fields:
+            return self.fields
+        if os.path.exists(self.path(layout.SCHEDULE)):
+            with open(self.path(layout.SCHEDULE), encoding='utf-8') as f:
+                self.fields = json.load(f)['fields']
+            return self.fields
+        raise RuntimeError(f'no schedule loaded; run prepwork first (it parses the '
+                           f'session\'s <exp>_mpc.key into {layout.SCHEDULE})')
 
     def role(self, name):
         """'science', 'amp_cal' or 'phase_cal'; None for a field the schedule
-        does not know. Names compare case-insensitively, whitespace stripped;
-        ``config.field_roles`` overrides."""
-        return schedule.role_of(self._fields(), name, self.config.field_roles)
+        does not know. config.field_roles overrides."""
+        return schedule.role_of(self.schedule(), name, self.config.field_roles)
 
     def is_science(self, name):
         return self.role(name) == schedule.SCIENCE
@@ -102,9 +93,12 @@ class PipelineContext:
         return self.role(name) in schedule.CAL_ROLES
 
     def field_info(self, name):
-        """The schedule row for a field (pointing, position, vlass, offset,
-        duplicate_of), or None"""
-        return schedule.info_of(self._fields(), name)
+        """The schedule row for a field, or None"""
+        return schedule.info_of(self.schedule(), name)
+
+    def wanted(self, field):
+        """False when a field subset is active and this field is not in it"""
+        return self.field_subset is None or field in self.field_subset
 
     # ------------------------------------------------------------------
     # step status
@@ -118,55 +112,57 @@ class PipelineContext:
     # ------------------------------------------------------------------
     # serialization
     def to_dict(self):
-        extra = {k: v for k, v in self.__dict__.items()
-                 if k not in self._RESERVED}
+        state = {}
+        for key in self.STATE_KEYS:
+            state[key] = getattr(self, key)
         return {
             'status': self.status,
             'caltables': [asdict(c) for c in self.caltables],
-            'state': extra,
-            # fingerprint of the config the saved status was produced under
-            'config': {
-                'file': self.CONFIG_FILE,
-                'sha256': self.config.digest(),
-            },
+            'state': state,
+            # the config the status was produced under, to name what changed
+            'config': {'file': self.CONFIG_FILE, 'sha256': self.config.digest(),
+                       'values': self.config.to_dict()},
         }
 
     @classmethod
     def from_dict(cls, workdir, d, config=None):
-        ctx = cls(
-            workdir,
-            config=config,
-            caltables=[CalTable(**c) for c in d.get('caltables', [])],
-            status=d.get('status', {}),
-            extra=d.get('state', {})
-        )
-        ref = d.get('config')
-        if isinstance(ref, dict) and 'sha256' in ref:
-            if ref['sha256'] != ctx.config.digest():
-                print(f'[context] {ref.get("file", cls.CONFIG_FILE)} has '
-                      f'changed since {cls.STATE_FILE} was last saved; '
-                      f'completed steps used the old values')
+        caltables = []
+        for c in d.get('caltables', []):
+            c.pop('enabled', None)             # older state files
+            caltables.append(CalTable(**c))
+        ctx = cls(workdir, config=config, caltables=caltables,
+                  status=d.get('status', {}), state=d.get('state', {}))
+        saved = d.get('config', {})
+        if saved.get('sha256') and saved['sha256'] != ctx.config.digest():
+            ctx.report_config_change(saved.get('values'))
         return ctx
 
-    def config_changed_on_disk(self):
-        """True if config.json now differs from the config in memory"""
-        return Config.load(self.config_path).digest() != self.config.digest()
+    def report_config_change(self, old_values):
+        """Say which keys changed since the last save and where to rerun from"""
+        changed = []
+        if isinstance(old_values, dict):
+            for key, value in self.config.to_dict().items():
+                if old_values.get(key) != value:
+                    changed.append(key)
+        steps = self.config.steps
+        rerun = [RERUN_FROM[k] for k in changed if k in RERUN_FROM and RERUN_FROM[k] in steps]
+        line = f'[context] {self.CONFIG_FILE} changed since {self.STATE_FILE} was saved'
+        if changed:
+            line += f': {", ".join(changed)}'
+        if rerun:
+            first = min(rerun, key=steps.index)
+            line += f'; completed steps used the old values, rerun with -f {first}'
+        print(line)
 
     # ------------------------------------------------------------------
     # load/save
     @classmethod
-    def load(cls, workdir=None, restart=False, base_config=None):
-        """
-        Load the context for ``workdir`` (default: cwd).
-
-        ``config.json`` is created there if absent (see
-        ``Config.load_or_create``). ``restart=True`` ignores any existing
-        ``state.json`` but keeps the config.
-        """
+    def load(cls, workdir=None, restart=False):
+        """Load the context for ``workdir`` (default: cwd); config.json is
+        created from the defaults if absent. ``restart=True`` ignores an
+        existing state.json but keeps the config."""
         workdir = os.path.abspath(workdir or os.getcwd())
-        config = Config.load_or_create(
-            os.path.join(workdir, cls.CONFIG_FILE), base=base_config)
-
+        config = Config.load_or_create(os.path.join(workdir, cls.CONFIG_FILE))
         path = os.path.join(workdir, cls.STATE_FILE)
         if restart or not os.path.exists(path):
             return cls(workdir, config=config)
@@ -181,23 +177,31 @@ class PipelineContext:
 
     # ------------------------------------------------------------------
     # calibration tables
-    def register(self, caltable: CalTable):
+    def register(self, caltable):
         self.caltables = [c for c in self.caltables if c.name != caltable.name]
         self.caltables.append(caltable)
         self.save()
 
-    def apply_args(self, exclude=(), include=None):
-        """gaintable/interp/spwmap kwargs for the enabled tables, in order"""
-        sel = [c for c in self.caltables
-               if c.enabled and c.name not in exclude
-               and (include is None or c.name in include)]
-        return dict(
-            gaintable=[self.path(c.table) for c in sel],
-            interp=[c.interp for c in sel],
-            spwmap=[c.spwmap for c in sel]
-        )
+    def drop_caltables(self, names):
+        """Forget the registered tables called ``names`` (a rerun from the
+        step that solves them starts without their old versions)"""
+        self.caltables = [c for c in self.caltables if c.name not in names]
+        self.save()
 
-    # ------------------------------------------------------------------
-    # conveniences
-    def summary(self):
-        return json.dumps(self.to_dict(), indent=2)
+    def apply_args(self, include=None):
+        """gaintable/interp/spwmap kwargs for the registered tables in
+        registration order; ``include`` names the ones a solve wants, and
+        every name must be registered."""
+        chosen = self.caltables
+        if include is not None:
+            have = [c.name for c in self.caltables]
+            missing = [n for n in include if n not in have]
+            if missing:
+                raise RuntimeError(f'caltables {missing} are not registered; '
+                                   f'rerun the step that solves them')
+            chosen = [c for c in self.caltables if c.name in include]
+        return dict(
+            gaintable=[self.path(c.table) for c in chosen],
+            interp=[c.interp for c in chosen],
+            spwmap=[c.spwmap for c in chosen]
+        )

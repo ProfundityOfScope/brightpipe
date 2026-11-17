@@ -281,6 +281,20 @@ def unexplained_fields(fields, ms_names, overrides=None):
     return [n for n in ms_names if role_of(fields, n, overrides) is None]
 
 
+def unexplained_sources(fields, names, overrides=None):
+    """Like unexplained_fields, but a pointing name counts as explained: the
+    correlator's SOURCE table lists each pointing beside its phase centres."""
+    pointings = set()
+    for info in fields.values():
+        if info.get('pointing'):
+            pointings.add(normalize(info['pointing']))
+    out = []
+    for name in unexplained_fields(fields, names, overrides):
+        if normalize(name) not in pointings:
+            out.append(name)
+    return out
+
+
 def find_key(*dirs):
     """The one ``*_mpc.key`` in the given directories. A plain ``*.key``
     without the ``_mpc`` suffix has no phase centers and is refused."""

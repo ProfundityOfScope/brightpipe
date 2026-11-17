@@ -14,8 +14,6 @@ docs/
 *.idifits
 *.ms/
 *.ms.flagversions/
-work/
-results/
 
 # CASA leaves these wherever it is started
 casa-*.log

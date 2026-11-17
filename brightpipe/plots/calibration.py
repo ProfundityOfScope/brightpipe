@@ -1,86 +1,34 @@
-"""
-Diagnostic plots for a run, one PNG each under work/plots/.
-
-Each function takes paths and writes one figure; ``make_all(ctx)`` makes
-whatever the current state allows, so it can become a pipeline step later or
-be called from the CASA shell on a half-finished run:
-
-    from brightpipe.context import PipelineContext
-    from brightpipe import plots
-    plots.make_all(PipelineContext.load())
-
-or ``python -m brightpipe.plots /path/to/session``. Table reads only; the
-only writes are the PNGs. matplotlib with the Agg backend; casatools for the
-MS and caltables.
-"""
-
-from __future__ import annotations
+"""Plots of the flag report and the calibration tables: flagged fractions by
+stage, time and scan; Tsys, accor, bandpass and fringe-fit solutions."""
 
 import os
 import json
 import numpy as np
 
-PLOT_DIR = 'work/plots'   # workdir-relative
-
-# Okabe-Ito: eight colorblind-safe hues, one per spw, assigned in fixed order
-SPW_COLORS = ['#0072B2', '#56B4E9', '#009E73', '#CC79A7',
-              '#D55E00', '#E69F00', '#F0E442', '#000000']
-LOWER, UPPER = '#0072B2', '#D55E00'     # the two subbands when spws are grouped
-FLAGGED = '#9e9e9e'
-
-
-def _mpl():
-    import matplotlib
-    matplotlib.use('Agg')
-    import matplotlib.pyplot as plt
-    plt.rcParams.update({'font.size': 9, 'axes.grid': True, 'grid.alpha': 0.25,
-                         'axes.spines.top': False, 'axes.spines.right': False})
-    return plt
-
-
-def _hours(t, t0):
-    return (np.asarray(t, float) - t0) / 3600.0
-
-
-def _gapped(x, y, max_gap_h=5.0 / 60):
-    """Insert NaNs where consecutive x are further apart than max_gap_h, so
-    a line is not drawn across times with no solutions."""
-    x = np.asarray(x, float); y = np.asarray(y, float)
-    o = np.argsort(x); x, y = x[o], y[o]
-    gaps = np.where(np.diff(x) > max_gap_h)[0]
-    if gaps.size == 0:
-        return x, y
-    xs, ys = [], []
-    last = 0
-    for g in gaps:
-        xs.extend(x[last:g + 1]); ys.extend(y[last:g + 1]); xs.append(np.nan); ys.append(np.nan)
-        last = g + 1
-    xs.extend(x[last:]); ys.extend(y[last:])
-    return np.array(xs), np.array(ys)
-
-
-def _ut_label(t0):
-    import casatools
-    qa = casatools.quanta()
-    s = qa.time(qa.quantity(float(t0), 's'), form='ymd')[0]
-    return f'hours since {s} UT'
+from .. import ms
+from .style import mpl, hours, gapped, ut_label, SPW_COLORS, LOWER, UPPER, FLAGGED
 
 
 # ----------------------------------------------------------------------
-def flag_waterfall(report_path, out, title=None):
+def flag_waterfall(report_path, out, subbands=None, title=None):
     """Stages x antennas heatmap of flagged fraction from flagreport.json,
-    plus a total column. Sequential single hue; the number is in every cell."""
-    plt = _mpl()
+    plus a column per subband and a total. The number is in every cell."""
+    plt = mpl()
     with open(report_path, encoding='utf-8') as f:
         hist = json.load(f)
     stages = [e['stage'] for e in hist]
     ants = sorted({a for e in hist for a in e.get('antenna', {})})
-    cols = ants + ['total']
+    subbands = subbands or {}
+    cols = ants + list(subbands) + ['total']
     m = np.full((len(stages), len(cols)), np.nan)
     for i, e in enumerate(hist):
         for j, a in enumerate(ants):
-            m[i, j] = e['antenna'].get(a, np.nan)
-        m[i, -1] = e['total']
+            m[i, j] = e.get('antenna', {}).get(a, np.nan)
+        for j, (sb, sel) in enumerate(subbands.items()):
+            values = [e.get('spw', {}).get(str(s)) for s in ms.spw_ids(sel)]
+            values = [v for v in values if v is not None]
+            m[i, len(ants) + j] = np.mean(values) if values else np.nan
+        m[i, -1] = e.get('total', np.nan)
     fig, ax = plt.subplots(figsize=(1.1 * len(cols) + 2, 0.45 * len(stages) + 1.6))
     im = ax.imshow(m, cmap='Blues', vmin=0, vmax=1, aspect='auto')
     ax.set_xticks(range(len(cols)), cols)
@@ -101,10 +49,10 @@ def flag_waterfall(report_path, out, title=None):
     return out
 
 
-def flag_occupancy(vis, out, subbands=None, bin_s=30.0, title=None):
+def flag_occupancy(vis, out, subbands=None, bin_s=30.0, title=None, t0=None):
     """Per antenna, flagged fraction versus time in ``bin_s`` bins, one line
     per subband (spw group). Scan boundaries as faint vertical lines."""
-    plt = _mpl()
+    plt = mpl()
     import casatools
     subbands = subbands or {'lower': '0~3', 'upper': '4~7'}
     tb = casatools.table()
@@ -119,7 +67,8 @@ def flag_occupancy(vis, out, subbands=None, bin_s=30.0, title=None):
         tb.close()
     frac = flag.reshape(-1, flag.shape[-1]).mean(axis=0)   # per-row flagged fraction
     spw = dd_spw[dd]
-    t0 = float(t.min()); h = _hours(t, t0)
+    t0 = float(t.min()) if t0 is None else float(t0)
+    h = hours(t, t0)
     edges = np.arange(0, h.max() + bin_s / 3600, bin_s / 3600)
     centers = 0.5 * (edges[1:] + edges[:-1])
 
@@ -151,7 +100,7 @@ def flag_occupancy(vis, out, subbands=None, bin_s=30.0, title=None):
         ax.set_ylim(-0.02, 1.02); ax.set_yticks([0, 0.5, 1])
         ax.set_ylabel(name, rotation=0, ha='right', va='center')
     axes[0].legend(loc='lower center', bbox_to_anchor=(0.5, 1.02), ncol=len(groups), frameon=False)
-    axes[-1].set_xlabel(_ut_label(t0))
+    axes[-1].set_xlabel(ut_label(t0))
     fig.suptitle(title or f'Flagged fraction per {bin_s:.0f} s bin, by antenna and subband '
                           f'(vertical lines: scan starts)', y=0.995)
     fig.tight_layout(rect=(0, 0, 1, 0.97))
@@ -174,13 +123,14 @@ def _caltable(path, param):
     return d
 
 
-def tsys_plot(caltable, out, clip=None, title=None):
+def tsys_plot(caltable, out, clip=None, title=None, t0=None):
     """Tsys solutions versus time, one panel per antenna, one color per spw;
     flagged solutions in grey. Log y. Clip limits drawn if given."""
-    plt = _mpl()
+    plt = mpl()
     d = _caltable(caltable, 'FPARAM')
     val = d['val'][0, 0, :]; flg = d['flag'][0, 0, :]
-    t0 = float(d['time'].min()); h = _hours(d['time'], t0)
+    t0 = float(d['time'].min()) if t0 is None else float(t0)
+    h = hours(d['time'], t0)
     ants = sorted(set(d['ant'].tolist()))
     fig, axes = plt.subplots(len(ants), 1, figsize=(11, 1.5 * len(ants) + 1.2), sharex=True)
     axes = np.atleast_1d(axes)
@@ -203,7 +153,7 @@ def tsys_plot(caltable, out, clip=None, title=None):
         ax.set_yscale('log'); ax.set_ylim(ymin, ymax)
         ax.set_ylabel(f'{d["names"][a]}\nTsys (K)')
     axes[0].legend(loc='lower center', bbox_to_anchor=(0.5, 1.02), ncol=8, frameon=False, fontsize=7, markerscale=2)
-    axes[-1].set_xlabel(_ut_label(t0))
+    axes[-1].set_xlabel(ut_label(t0))
     fig.suptitle(title or f'Tsys solutions ({os.path.basename(caltable)}); grey x = flagged'
                           + (f', dashed = clip {clip} K' if clip else ''), y=0.995)
     fig.tight_layout(rect=(0, 0, 1, 0.97))
@@ -212,13 +162,14 @@ def tsys_plot(caltable, out, clip=None, title=None):
     return out
 
 
-def accor_plot(caltable, out, title=None):
+def accor_plot(caltable, out, title=None, t0=None):
     """Autocorrelation normalization amplitude versus time, one panel per
     antenna, one color per spw; flagged solutions in grey."""
-    plt = _mpl()
+    plt = mpl()
     d = _caltable(caltable, 'CPARAM')
     amp = np.abs(d['val'][0, 0, :]); flg = d['flag'][0, 0, :]
-    t0 = float(d['time'].min()); h = _hours(d['time'], t0)
+    t0 = float(d['time'].min()) if t0 is None else float(t0)
+    h = hours(d['time'], t0)
     ants = sorted(set(d['ant'].tolist()))
     fig, axes = plt.subplots(len(ants), 1, figsize=(11, 1.4 * len(ants) + 1.2), sharex=True)
     axes = np.atleast_1d(axes)
@@ -229,7 +180,7 @@ def accor_plot(caltable, out, title=None):
         for s in sorted(set(d['spw'].tolist())):
             m = (d['ant'] == a) & (d['spw'] == s)
             ok = m & ~flg
-            ax.plot(*_gapped(h[ok], amp[ok]), '-', lw=1.0, color=SPW_COLORS[s % 8], label=f'spw {s}')
+            ax.plot(*gapped(h[ok], amp[ok]), '-', lw=1.0, color=SPW_COLORS[s % 8], label=f'spw {s}')
             bad = m & flg
             if bad.any():
                 ax.plot(h[bad], np.clip(amp[bad], lo - pad, hi + pad), 'x', ms=3, color=FLAGGED)
@@ -237,7 +188,7 @@ def accor_plot(caltable, out, title=None):
         ax.set_ylim(lo - pad, hi + pad)
         ax.set_ylabel(f'{d["names"][a]}\n|accor|')
     axes[0].legend(loc='lower center', bbox_to_anchor=(0.5, 1.02), ncol=8, frameon=False, fontsize=7)
-    axes[-1].set_xlabel(_ut_label(t0))
+    axes[-1].set_xlabel(ut_label(t0))
     fig.suptitle(title or f'Autocorrelation normalization ({os.path.basename(caltable)}); grey x = flagged', y=0.995)
     fig.tight_layout(rect=(0, 0, 1, 0.97))
     fig.savefig(out, dpi=150)
@@ -248,6 +199,58 @@ def accor_plot(caltable, out, title=None):
 # ----------------------------------------------------------------------
 # fringe-fit tables. FPARAM rows are (phase rad, delay ns, rate s/s,
 # dispersive) per polarization; this project records RCP only, so pol 0.
+def _edge_channels(selection):
+    """'*:0~3;60~63' -> [(0, 3), (60, 63)]"""
+    ranges = []
+    if not selection or ':' not in selection:
+        return ranges
+    for part in selection.split(':', 1)[1].split(';'):
+        lo, hi = part.split('~')
+        ranges.append((int(lo), int(hi)))
+    return ranges
+
+
+def bandpass_plot(caltable, out, edges=None, title=None):
+    """Normalised bandpass amplitude and phase per channel, one row per
+    antenna, spws overlaid; grey bands are the flagged edge channels."""
+    plt = mpl()
+    d = _caltable(caltable, 'CPARAM')
+    names = d['names']
+    ants = sorted(set(d['ant'].tolist()))
+    spws = sorted(set(d['spw'].tolist()))
+    fig, axes = plt.subplots(len(ants), 2, figsize=(10, 1.5 * len(ants) + 1.2),
+                             sharex=True, squeeze=False)
+    for row, a in enumerate(ants):
+        ax_amp, ax_phase = axes[row]
+        for s in spws:
+            rows = np.where((d['ant'] == a) & (d['spw'] == s))[0]
+            if rows.size == 0:
+                continue
+            val = d['val'][0, :, rows[0]].copy()        # first polarisation
+            val[d['flag'][0, :, rows[0]]] = np.nan
+            color = SPW_COLORS[s % 8]
+            ax_amp.plot(np.abs(val), color=color, lw=1.1, label=f'spw {s}')
+            ax_phase.plot(np.degrees(np.angle(val)), color=color, lw=1.1)
+        for lo, hi in _edge_channels(edges):
+            ax_amp.axvspan(lo - 0.5, hi + 0.5, color=FLAGGED, alpha=0.25, lw=0)
+            ax_phase.axvspan(lo - 0.5, hi + 0.5, color=FLAGGED, alpha=0.25, lw=0)
+        ax_amp.set_ylabel(names[a])
+        lo, hi = ax_phase.get_ylim()          # the refant's phase is zero: keep a readable range
+        if hi - lo < 20:
+            ax_phase.set_ylim(-10, 10)
+    axes[0, 0].set_title('amplitude (normalised)')
+    axes[0, 1].set_title('phase (deg)')
+    axes[-1, 0].set_xlabel('channel')
+    axes[-1, 1].set_xlabel('channel')
+    handles, labels = axes[0, 0].get_legend_handles_labels()
+    fig.legend(handles, labels, ncol=len(labels), loc='lower center', fontsize=8, frameon=False)
+    fig.suptitle(title or f'Bandpass ({os.path.basename(caltable)})', y=0.995)
+    fig.tight_layout(rect=(0, 0.03, 1, 0.975))
+    fig.savefig(out, dpi=150)
+    plt.close(fig)
+    return out
+
+
 _P_PHASE, _P_DELAY, _P_RATE = 0, 1, 2
 _SNR_SENTINEL = 999.0      # fringefit writes this on the reference antenna's own row
 
@@ -294,24 +297,11 @@ def _rereference(d):
     return d
 
 
-def _scan_info(vis):
-    """scan -> {'field': name, 'ants': [antenna ids]} from the MS"""
-    import casatools
-    msmd = casatools.msmetadata()
-    msmd.open(vis)
-    try:
-        return {int(s): {'field': msmd.namesforfields(msmd.fieldsforscan(s))[0],
-                         'ants': [int(a) for a in msmd.antennasforscan(s)]}
-                for s in msmd.scannumbers()}
-    finally:
-        msmd.close()
-
-
 def sbd_plot(caltable, out, minsnr=None, title=None):
     """Instrumental (single-band) delay of each antenna relative to the
     reference antenna, per spw, with the solution SNR below. One scan, so
     the x axis is the spw; lines are broken between subbands."""
-    plt = _mpl()
+    plt = mpl()
     d = _rereference(_fringe_table(caltable))
     names = d['names']
     ants = sorted(set(d['ant'].tolist())); spws = sorted(set(d['spw'].tolist()))
@@ -323,11 +313,11 @@ def sbd_plot(caltable, out, minsnr=None, title=None):
         o = np.argsort(d['spw'][ok])
         x = d['spw'][ok][o].astype(float); y = d['delay'][ok][o]; snr = d['snr'][ok][o]
         if x.size:
-            ax1.plot(*_gapped(x, y, 1.5), 'o-', ms=4, lw=1.1, color=color)
+            ax1.plot(*gapped(x, y, 1.5), 'o-', ms=4, lw=1.1, color=color)
             ax1.annotate(names[a], (x[-1], y[-1]), xytext=(5, 0), textcoords='offset points',
                          va='center', fontsize=8, color=color)
             real = snr != _SNR_SENTINEL
-            ax2.plot(*_gapped(x[real], snr[real], 1.5), 'o-', ms=4, lw=1.1, color=color)
+            ax2.plot(*gapped(x[real], snr[real], 1.5), 'o-', ms=4, lw=1.1, color=color)
         bad = (d['ant'] == a) & d['flag']
         if bad.any():
             ax1.plot(d['spw'][bad], np.zeros(bad.sum()), 'x', ms=6, color=FLAGGED)
@@ -349,14 +339,15 @@ def sbd_plot(caltable, out, minsnr=None, title=None):
     return out
 
 
-def fringe_plot(caltable, out, minsnr=None, title=None):
+def fringe_plot(caltable, out, minsnr=None, title=None, t0=None):
     """Fringe-fit solutions versus time, one row per antenna: phase, delay
     and rate relative to the reference antenna, and SNR. One color per spw;
     failed solutions as grey x along the bottom of the SNR panel."""
-    plt = _mpl()
+    plt = mpl()
     d = _rereference(_fringe_table(caltable))
     names = d['names']
-    t0 = float(d['time'].min()); h = _hours(d['time'], t0)
+    t0 = float(d['time'].min()) if t0 is None else float(t0)
+    h = hours(d['time'], t0)
     ants = sorted(set(d['ant'].tolist())); spws = sorted(set(d['spw'].tolist()))
     cols = [('phase', 'phase rel. to refant (deg)'), ('delay', 'delay rel. to refant (ns)'),
             ('rate', 'rate rel. to refant (ps/s)'), ('snr', 'SNR')]
@@ -398,7 +389,7 @@ def fringe_plot(caltable, out, minsnr=None, title=None):
             if r == 0:
                 ax.set_title(label, fontsize=9)
     for ax in axes[-1]:
-        ax.set_xlabel(_ut_label(t0))
+        ax.set_xlabel(ut_label(t0))
     fig.legend(loc='upper center', ncol=len(spws), frameon=False, fontsize=7, markerscale=2.5,
                bbox_to_anchor=(0.5, 0.985))
     fig.suptitle(title or f'Fringe-fit solutions ({os.path.basename(caltable)}); grey x = no solution'
@@ -413,7 +404,7 @@ def fringe_matrix(caltable, out, scans=None, title=None):
     """Antennas x scans: how many spws got a solution. ``scans`` (scan ->
     {'field', 'ants'}) marks antennas that were not in a scan; without it
     every antenna is assumed present in every scan."""
-    plt = _mpl()
+    plt = mpl()
     d = _fringe_table(caltable)
     names = d['names']
     nspw = len(set(d['spw'].tolist()))
@@ -454,7 +445,7 @@ def flags_by_scan(report_path, out, after=None, before=None, scans=None, roles=N
     ``before`` (default: the stage before it). With ``roles`` (scan ->
     'science'/'calibrator') science and calibrator scans get different hues
     and science scans are labelled with their field."""
-    plt = _mpl()
+    plt = mpl()
     with open(report_path, encoding='utf-8') as f:
         hist = [e for e in json.load(f) if e.get('scan')]
     if not hist:
@@ -495,60 +486,3 @@ def flags_by_scan(report_path, out, after=None, before=None, scans=None, roles=N
     fig.savefig(out, dpi=150)
     plt.close(fig)
     return out
-
-
-# ----------------------------------------------------------------------
-def make_all(ctx, which=None, flag_stage=None, flag_before='apriori'):
-    """Make every plot the current state allows (or only ``which``). Returns
-    the list of files written. Safe on a half-finished run. ``flag_stage``
-    is the flag-report stage the by-scan plot shows against ``flag_before``
-    (default: the last stage with per-scan data)."""
-    os.makedirs(ctx.path(PLOT_DIR), exist_ok=True)
-    cfg = ctx.config
-    made = []
-
-    def want(name):
-        return which is None or name in which
-
-    rep = ctx.path('work/support/flagreport.json')
-    if want('flags_by_stage') and os.path.exists(rep):
-        made.append(flag_waterfall(rep, ctx.path(PLOT_DIR, 'flags_by_stage.png'),
-                                   title=f'{getattr(ctx, "session_id", "")}: flagged fraction by stage'))
-    if want('flags_vs_time') and getattr(ctx, 'session_ms', None) and os.path.exists(ctx.ms):
-        made.append(flag_occupancy(ctx.ms, ctx.path(PLOT_DIR, 'flags_vs_time.png'),
-                                   subbands=cfg.subbands))
-    tables = {c.name: ctx.path(c.table) for c in ctx.caltables}
-    if want('tsys') and 'tsys' in tables and os.path.exists(tables['tsys']):
-        made.append(tsys_plot(tables['tsys'], ctx.path(PLOT_DIR, 'tsys.png'), clip=cfg.tsys_clip))
-    if want('accor') and 'accor' in tables and os.path.exists(tables['accor']):
-        made.append(accor_plot(tables['accor'], ctx.path(PLOT_DIR, 'accor.png')))
-    if want('sbd') and 'sbd' in tables and os.path.exists(tables['sbd']):
-        made.append(sbd_plot(tables['sbd'], ctx.path(PLOT_DIR, 'sbd.png'), minsnr=cfg.search_minsnr))
-    have_ms = getattr(ctx, 'session_ms', None) and os.path.exists(ctx.ms)
-    scans = _scan_info(ctx.ms) if have_ms and (want('gff_matrix') or want('flags_by_scan')) else None
-    if want('gff') and 'gff' in tables and os.path.exists(tables['gff']):
-        made.append(fringe_plot(tables['gff'], ctx.path(PLOT_DIR, 'gff.png'), minsnr=cfg.gff_minsnr))
-    if want('gff_matrix') and 'gff' in tables and os.path.exists(tables['gff']):
-        made.append(fringe_matrix(tables['gff'], ctx.path(PLOT_DIR, 'gff_matrix.png'), scans=scans))
-    if want('flags_by_scan') and os.path.exists(rep) and scans:
-        roles = {s: 'science' if ctx.is_science(v['field']) else 'calibrator' for s, v in scans.items()}
-        f = flags_by_scan(rep, ctx.path(PLOT_DIR, 'flags_by_scan.png'), after=flag_stage,
-                          before=flag_before, scans=scans, roles=roles,
-                          title=f'{getattr(ctx, "session_id", "")}: flagged fraction by scan')
-        if f:
-            made.append(f)
-    for m in made:
-        print(f'[plots] {os.path.relpath(m, ctx.workdir)}')
-    return made
-
-
-ALL_PLOTS = ('flags_by_stage', 'flags_vs_time', 'tsys', 'accor', 'sbd', 'gff', 'gff_matrix', 'flags_by_scan')
-
-
-if __name__ == '__main__':
-    # python -m brightpipe.plots [session_dir] [plot names...]
-    import sys
-    from .context import PipelineContext
-    dirs = [a for a in sys.argv[1:] if os.path.isdir(a)]
-    names = [a for a in sys.argv[1:] if a in ALL_PLOTS]
-    make_all(PipelineContext.load(dirs[-1] if dirs else None), which=names or None)

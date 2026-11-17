@@ -1,28 +1,29 @@
 """Flags the newly imported data"""
 
-REQUIRES = ('importdata',)   # steps that must be complete before this one runs
+REQUIRES = ('importdata',)                  # steps that must be complete first
+FLAG_STAGES = ('quack', 'manual', 'tfcrop')   # flag-report stages this step writes
 
 import os
 import casatasks as ctasks
 
-from .. import helpers
+from .. import flags
+from .. import layout
 from .. import plots
 
-MANUAL_LIST = 'work/support/manual_flags.txt'   # workdir-relative
+MANUAL_LIST = layout.report('manual_flags.txt')
+FLAG_VERSION = 'tfcrop'                          # the flags every solve step starts from
 
 
 def run(ctx):
     vis = ctx.ms
 
-    # Check if we need to revert flags
-    versions = ctasks.flagmanager(vis=vis, mode='list') or {}
-    names = {v['name'] for k, v in versions.items() if isinstance(k, int)}
-
-    # We want only "MS" and "Original"; a rerun starts from the import state
-    ctasks.flagmanager(vis=vis, mode='restore', versionname='Original')
-    for name in names - {'Original'}:
-        ctasks.flagmanager(vis=vis, mode='delete', versionname=name)
-    helpers.drop_flag_stages(ctx, ['quack', 'manual', 'tfcrop'])
+    # A rerun starts from the import state: back to 'Original', every later
+    # version deleted
+    flags.restore_flags(vis, 'Original')
+    for name in flags.flag_versions(vis):
+        if name != 'Original':
+            ctasks.flagmanager(vis=vis, mode='delete', versionname=name)
+    flags.drop_flag_stages(ctx, FLAG_STAGES)
 
     # Quack. Flagging the first and last few seconds of each scan.
     ctasks.flagdata(
@@ -39,23 +40,21 @@ def run(ctx):
         quackmode='endb',
         flagbackup=False
     )
-    ctasks.flagmanager(
-        vis=vis,
-        mode='save',
-        versionname='quack'
-    )
-    helpers.write_flag_report(ctx, 'quack')
+    flags.save_flags(vis, 'quack')
+    flags.write_flag_report(ctx, 'quack')
 
     # Hand-written flags from config (ops-log problems with no online flag,
     # e.g. BR's 7 GHz LO fault in BB435O)
+    listfile = ctx.path(MANUAL_LIST)
+    if os.path.exists(listfile):
+        os.remove(listfile)          # never leave last run's list behind
     if ctx.config.manual_flags:
-        listfile = ctx.path(MANUAL_LIST)
         os.makedirs(os.path.dirname(listfile), exist_ok=True)
         with open(listfile, 'w', encoding='utf-8') as f:
             f.write('\n'.join(ctx.config.manual_flags) + '\n')
         ctasks.flagdata(vis=vis, mode='list', inpfile=listfile, flagbackup=False)
-        ctasks.flagmanager(vis=vis, mode='save', versionname='manual')
-        helpers.write_flag_report(ctx, 'manual')
+        flags.save_flags(vis, 'manual')
+        flags.write_flag_report(ctx, 'manual')
         print(f'[flagging] {len(ctx.config.manual_flags)} manual flag command(s) applied')
 
     # Automated flagging
@@ -66,12 +65,8 @@ def run(ctx):
         freqcutoff=4.0,
         flagbackup=False
     )
-    ctasks.flagmanager(
-        vis=vis,
-        mode='save',
-        versionname='tfcrop'
-    )
-    helpers.write_flag_report(ctx, 'tfcrop')
+    flags.save_flags(vis, FLAG_VERSION)
+    flags.write_flag_report(ctx, 'tfcrop')
 
     ctx.save()
     plots.make_all(ctx, which=['flags_by_stage', 'flags_vs_time'])
