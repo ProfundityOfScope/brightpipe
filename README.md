@@ -74,7 +74,7 @@ which step to rerun from.
 | `globalfringefit` | fringe fit on every calibrator scan, per subband with spws combined, applied nearest in time | `cal/cal.gff` |
 | `bandpass` | bandpass on the amplitude-calibrator scans every antenna has solutions for; edge flags; ACSCL | `cal/cal.{bps,acscl}`, flag version `edges` |
 | `applysplit` | applycal, light rflag, one split per field and subband with its noise and coherence numbers | `splits/`, flag versions `applycal`, `postcal` |
-| `imaging` | natural dirty image at a cell set by the measured PSF lobe, peak statistic, boxed clean above 5 sigma | `images/`, per-split numbers in `state.json` |
+| `imaging` | natural dirty image at a cell set by the measured PSF beam, peak statistic, boxed clean above 5 sigma | `images/`, per-split numbers in `state.json` |
 | `catalog` | PyBDSF on detections, the two bands paired per field with a class, candidates clustered, calibrator quality, summary plots | `catalog/`, `plots/{detections,rms_check,snr_hist}.png` |
 
 Each step module declares `REQUIRES` (steps it needs), `CALTABLES` and
@@ -86,10 +86,5 @@ a named flag version first, so reruns are repeatable.
 
 - Flags go through CASA tasks, never through writes to the FLAG column. The
   one table-tool write is the GAIN_CURVE subtable, printed before and after.
-- Never duplicate the MS; never write absolute paths into state or reports.
-- IDI edits (a session without Tsys) are done by hand with casavlbitools
-  before the pipeline runs; `prepwork` checks and stops, it does not fix.
+- Never duplicate the MS.
 - Fetch from NRAO servers sparingly.
-
-`docs/` (not tracked) holds the project notes: `project.md` (the science and
-the data), `decisions.md` (what was settled and the evidence), `TODO.md`.
