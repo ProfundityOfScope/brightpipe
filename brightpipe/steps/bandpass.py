@@ -8,7 +8,8 @@ REQUIRES = ('globalfringefit',)                   # steps that must be complete 
 CALTABLES = ('bps', 'acscl')                       # registered here; dropped on a rerun from this step
 FLAG_STAGES = ('bandpass',)                        # flag-report stages this step writes
 APPLIED = ('accor', 'gcal', 'tsys', 'sbd', 'gff')  # tables pre-applied to the bandpass solve
-ACSCL_APPLIED = ('accor', 'sbd', 'gff', 'bps')     # ACSCL is solved without the amplitude scale
+ACSCL_APPLIED = ('accor', 'bps')                   # no amplitude scale; sbd and gff are pure phase on
+                                                   # autocorrelations and would only carry their flags
 
 import numpy as np
 import casatasks as ctasks

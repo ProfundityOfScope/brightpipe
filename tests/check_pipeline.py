@@ -285,7 +285,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check(calibratorsearch.APPLIED == ('accor', 'gcal', 'tsys')
           and globalfringefit.APPLIED == ('accor', 'gcal', 'tsys', 'sbd')
           and _bp.APPLIED == ('accor', 'gcal', 'tsys', 'sbd', 'gff')
-          and _bp.ACSCL_APPLIED == ('accor', 'sbd', 'gff', 'bps'),
+          and _bp.ACSCL_APPLIED == ('accor', 'bps'),
           'solve steps name the tables under their solves')
 
 # --- importdata.check_fields works on a freshly loaded context (the schedule loads lazily)
@@ -334,11 +334,11 @@ import numpy as _np
 yy, xx = _np.mgrid[-128:128, -128:128]
 sig_x, sig_y = 3.0, 6.0                          # FWHM 7.06 px along x, 14.13 px along y
 psf = _np.exp(-0.5 * ((xx / sig_x) ** 2 + (yy / sig_y) ** 2))
-minor, major, pa = _img.lobe_widths(psf, 1.0)
+minor, major, pa = _img.beam_widths(psf, 1.0)
 check(abs(minor - 7.06) < 0.25 and abs(major - 14.13) < 0.25 and pa == 0.0,
-      f'lobe_widths finds the minor and major FWHM and the major axis north-south: {minor:.2f} {major:.2f} {pa}')
+      f'beam_widths finds the minor and major FWHM and the major axis north-south: {minor:.2f} {major:.2f} {pa}')
 psf_ew = _np.exp(-0.5 * ((xx / sig_y) ** 2 + (yy / sig_x) ** 2))
-check(_img.lobe_widths(psf_ew, 1.0)[2] == 90.0, 'lobe_widths: an east-west major axis is position angle 90')
+check(_img.beam_widths(psf_ew, 1.0)[2] == 90.0, 'beam_widths: an east-west major axis is position angle 90')
 b = _np.array([1.0e6, 5.0e6]); w = _np.array([1.0, 1.0]); lam = 0.065
 cell_between = lam / (2 * 3.0e6) * _img.MAS     # grid radius 3000 km: the 5000 km point falls off
 check(abs(_img.offgrid_weight(b, w, lam, cell_between) - 0.5) < 1e-9, 'offgrid_weight counts the weight beyond the grid radius')

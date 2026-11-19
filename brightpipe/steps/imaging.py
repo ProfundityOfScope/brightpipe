@@ -1,6 +1,6 @@
 """
 Image every split: a natural-weighted dirty image at a cell set by the
-measured PSF lobe, the detection statistic (peak over robust rms) read from
+measured PSF beam, the detection statistic (peak over robust rms) read from
 it, and a short clean inside a box around anything at CLEAN_SNR or better.
 Unmasked cleaning runs away on the seven-antenna PSF (docs/TODO.md §5), so
 no clean here is ever unmasked.
@@ -16,18 +16,22 @@ import casatasks as ctasks
 from .. import layout, ms, plots
 
 MAS = 2.06264806e8              # radians -> mas
-PIXELS_PER_LOBE = 3             # cell = lobe FWHM / 3
-TRIAL_PIXELS_PER_FRINGE = 10    # trial PSF cell = lambda / (this * B_max); the lobe is measured on it
+PIXELS_PER_BEAM = 3             # cell = beam FWHM / 3
+BEAM_DIP = 0.1                  # a rise this far above a dip ends the beam (the comb's teeth stay above 0.5)
+TRIAL_PIXELS_PER_FRINGE = 10    # trial PSF cell = lambda / (this * B_max); the beam is measured on it
 TRIAL_IMSIZE = 256
 BOX_ARCSEC = (1.0, 1.5)         # search-box half-width at BOX_DEC[0] and BOX_DEC[1], linear between
 BOX_DEC = (-20.0, -40.0)        # VLASS epoch-1 positions degrade southward (VLASS memo 13)
 MAX_OFFGRID_WEIGHT = 0.01       # weight allowed to fall outside the uv grid at the chosen cell
 MIN_ANTENNAS = 3                # fewer gives a fringe, not a position
 CLEAN_SNR = 5.0                 # clean and measure at or above this dirty peak / rms
-THRESHOLD_SIGMA = 3.0           # clean threshold in thermal rms (absolute, not tclean's nsigma)
+THRESHOLD_SIGMA = 1.5           # clean threshold in rms (absolute, not tclean's nsigma); the box is tiny, so deep is safe
 SIDELOBE_RADIUS_MAS = 100.0     # where the largest PSF sidelobe is looked for
-CLEAN = dict(niter=100, gain=0.1, cycleniter=20, mask_lobes=1)       # targets
-CAL_CLEAN = dict(niter=300, gain=0.1, cycleniter=50, mask_lobes=3)   # calibrators (quality check only)
+# The clean box is sized in beam minor axes (the resolution): a point source
+# cleaned inside a box the length of the beam's ridge spreads into components
+# along it, which no restoring beam can put back together.
+CLEAN = dict(niter=100, gain=0.1, cycleniter=100, box_minors=2)       # targets: one major cycle is enough in a 13 px box
+CAL_CLEAN = dict(niter=300, gain=0.1, cycleniter=50, box_minors=10)   # calibrators (quality check only)
 CAL_IMSIZE = 512
 CUTOUT_PX = 1024                # FITS kept per cleaned split: this many pixels around the peak
 
@@ -75,16 +79,40 @@ def uv_weights(vis):
     return baseline, w_row[keep], 2.99792458e8 / top
 
 
+def uv_tracks(vis):
+    """u, v (megawavelengths, one conjugate) of the unflagged rows, the
+    antenna pair of each, and the antenna names, for the quicklook"""
+    with ms.open_table(vis) as tb:
+        uvw = tb.getcol('UVW')
+        a1 = tb.getcol('ANTENNA1')
+        a2 = tb.getcol('ANTENNA2')
+        dd = tb.getcol('DATA_DESC_ID')
+        flag = tb.getcol('FLAG')[0]
+    with ms.open_table(os.path.join(vis, 'SPECTRAL_WINDOW')) as tb:
+        freq = np.array([np.mean(tb.getcell('CHAN_FREQ', i)) for i in range(tb.nrows())])
+    with ms.open_table(os.path.join(vis, 'DATA_DESCRIPTION')) as tb:
+        dd_spw = tb.getcol('SPECTRAL_WINDOW_ID')
+    with ms.open_table(os.path.join(vis, 'ANTENNA')) as tb:
+        names = [str(n) for n in tb.getcol('NAME')]
+    keep = ~flag.all(axis=0) & (a1 != a2)
+    lam = 2.99792458e8 / freq[dd_spw[dd]]
+    return {'u': (uvw[0] / lam / 1e6)[keep], 'v': (uvw[1] / lam / 1e6)[keep],
+            'a1': a1[keep], 'a2': a2[keep], 'names': names}
+
+
 def offgrid_weight(baseline, w_row, lam, cell_mas):
     """Fraction of the weight beyond the uv radius a cell can grid"""
     radius = lam / (2 * cell_mas / MAS)
     return float(w_row[baseline > radius].sum() / w_row.sum())
 
 
-def lobe_widths(psf, cell_mas, step_deg=5):
+def beam_widths(psf, cell_mas, step_deg=5):
     """(minor FWHM, major FWHM, sky position angle of the major axis) of the
-    PSF main lobe in mas and degrees, from the half-maximum crossing along
-    lines through the centre, interpolated between pixels"""
+    PSF main beam in mas and degrees. Along each line through the centre the
+    beam ends at the half-maximum crossing (interpolated between pixels) or
+    at the first dip, whichever comes first: along the comb of a sparse
+    array the sidelobes stay above half maximum, and without the dip rule
+    the "beam" would run across several of them."""
     n = psf.shape[0]
     c = n // 2
     widths = {}
@@ -92,11 +120,17 @@ def lobe_widths(psf, cell_mas, step_deg=5):
         dx = np.sin(np.radians(pa))
         dy = np.cos(np.radians(pa))
         previous = 1.0
+        lowest, r_lowest = 1.0, 0
         r_half = c - 1
         for r in range(1, c):
             value = psf[int(round(c + r * dy)), int(round(c + r * dx))]
             if value < 0.5:
                 r_half = r - 1 + (previous - 0.5) / (previous - value)
+                break
+            if value < lowest:
+                lowest, r_lowest = value, r
+            elif value > lowest + BEAM_DIP:      # risen well above the dip: the beam ended there
+                r_half = r_lowest
                 break
             previous = value
         widths[pa] = 2 * r_half * cell_mas
@@ -111,24 +145,25 @@ def lobe_widths(psf, cell_mas, step_deg=5):
 
 
 def read_centre(path, half_px):
-    """The central (2 half_px + 1)^2 pixels of a CASA image"""
+    """The central (2 half_px + 1)^2 pixels of a CASA image, as [y, x]"""
     ia = ctools.image()
     ia.open(path)
     try:
         n = ia.shape()[0]
         c = n // 2
         half = min(half_px, c - 1)
-        return ia.getchunk(blc=[c - half, c - half, 0, 0], trc=[c + half, c + half, 0, 0]).squeeze()
+        return ia.getchunk(blc=[c - half, c - half, 0, 0], trc=[c + half, c + half, 0, 0]).squeeze().T
     finally:
         ia.close()
 
 
 def read_plane(path):
-    """A CASA image as a 2-D array"""
+    """A CASA image as a 2-D array indexed [y, x], like a FITS array in
+    numpy (the image tool returns [x, y])"""
     ia = ctools.image()
     ia.open(path)
     try:
-        return ia.getchunk().squeeze()
+        return ia.getchunk().squeeze().T
     finally:
         ia.close()
 
@@ -162,16 +197,16 @@ def pixel_value(path, x, y):
 
 
 def choose_cell(vis, prefix):
-    """Cell (mas) from the PSF main lobe measured on a small, finely sampled
+    """Cell (mas) from the PSF main beam measured on a small, finely sampled
     trial PSF, kept fine enough that at most MAX_OFFGRID_WEIGHT of the
     weight falls outside the uv grid. Returns (cell, off-grid fraction)."""
     baseline, w_row, lam = uv_weights(vis)
     trial = lam / (TRIAL_PIXELS_PER_FRINGE * baseline.max()) * MAS
     ctasks.tclean(vis=vis, imagename=prefix + '.trial', imsize=TRIAL_IMSIZE, cell=f'{trial}mas',
                   niter=0, calcres=False, weighting='natural', interactive=False)
-    minor = lobe_widths(read_plane(prefix + '.trial.psf'), trial)[0]
+    minor = beam_widths(read_plane(prefix + '.trial.psf'), trial)[0]
     clear_products(prefix + '.trial')
-    cell = minor / PIXELS_PER_LOBE
+    cell = minor / PIXELS_PER_BEAM
     off = offgrid_weight(baseline, w_row, lam, cell)
     if off > MAX_OFFGRID_WEIGHT:
         order = np.argsort(baseline)
@@ -192,15 +227,15 @@ def image_stats(path):
 
 
 def psf_stats(prefix, cell):
-    """Lobe widths and the largest sidelobe within SIDELOBE_RADIUS_MAS"""
+    """Beam widths and the largest sidelobe within SIDELOBE_RADIUS_MAS"""
     half = max(int(SIDELOBE_RADIUS_MAS / cell) + 2, 32)
     psf = read_centre(prefix + '.psf', half)
-    minor, major, pa = lobe_widths(psf, cell)
+    minor, major, pa = beam_widths(psf, cell)
     c = psf.shape[0] // 2
     yy, xx = np.mgrid[-c:c + 1, -c:c + 1]
     outside = np.hypot(xx, yy) * cell > major
     sidelobe = float(np.abs(psf[outside]).max()) if outside.any() else 0.0
-    return {'lobe': [round(minor, 3), round(major, 3), round(pa, 1)],
+    return {'beam': [round(minor, 3), round(major, 3), round(pa, 1)],
             'psf_sidelobe': round(sidelobe, 3)}
 
 
@@ -216,11 +251,11 @@ def dirty_image(vis, field, prefix, cell, imsize):
 
 def clean_source(vis, field, prefix, cell, imsize, dirty, params, rms_thermal):
     """Short clean inside a box around the dirty peak down to THRESHOLD_SIGMA
-    times the thermal rms, restored with the measured lobe; returns what
-    happened and whether it helped"""
+    times the rms, restored with the measured beam ellipse so the image shows
+    the resolution the array had. Returns what happened and whether it helped."""
     x, y = dirty['peak_pixel']
-    minor, major, pa = dirty['lobe']
-    half = max(int(round(params['mask_lobes'] * major / cell)), 2)
+    minor, major, pa = dirty['beam']
+    half = max(int(round(params['box_minors'] * minor / cell)), 2)
     box = f'box[[{x - half}pix,{y - half}pix],[{x + half}pix,{y + half}pix]]'
     ret = ctasks.tclean(vis=vis, field=field, imagename=prefix, imsize=imsize, cell=f'{cell}mas',
                         weighting='natural', deconvolver='hogbom', interactive=False,
@@ -257,8 +292,7 @@ def image_split(ctx, field, subband, src):
     elif n_ant < MIN_ANTENNAS:
         src['skipped'] = f'{n_ant} antennas with data'
     if src['skipped']:
-        print(f'[imaging] {field}/{subband}: skipped, {src["skipped"]}')
-        return
+        return f'{field}/{subband}: skipped, {src["skipped"]}'
 
     clear_products(prefix)
     cell, offgrid = choose_cell(vis, prefix)
@@ -274,7 +308,7 @@ def image_split(ctx, field, subband, src):
     centre = imsize // 2
     east, north = -(x - centre) * cell, (y - centre) * cell
     src.update(cell=cell, imsize=imsize, box_arcsec=box, offgrid_weight=offgrid,
-               lobe=dirty['lobe'], psf_sidelobe=dirty['psf_sidelobe'],
+               beam=dirty['beam'], psf_sidelobe=dirty['psf_sidelobe'],
                rms=rms, rms_ratio=rms / src['rms_natural'] if src.get('rms_natural') else None,
                peak=dirty['peak'], peak_snr=dirty['peak'] / rms, neg_peak_snr=-dirty['min'] / rms,
                peak_pixel=[x, y], peak_offset_mas=[round(east, 2), round(north, 2)],
@@ -283,9 +317,9 @@ def image_split(ctx, field, subband, src):
                flux_model=None)
 
     if is_cal or src['peak_snr'] >= CLEAN_SNR:
-        # the dirty rms is inflated by the source's own sidelobes, so the
-        # threshold uses the thermal rms predicted from the visibilities
-        rms_thermal = src.get('rms_natural') or rms
+        # the dirty rms is inflated by the source's own sidelobes and the
+        # prediction can run high on a poorly weighted split: take the lower
+        rms_thermal = min(src.get('rms_natural') or rms, rms)
         src.update(clean_source(vis, field, prefix, cell, imsize, dirty,
                                 CAL_CLEAN if is_cal else CLEAN, rms_thermal))
         # the whole box lives in the PNG and the numbers; FITS is a cutout
@@ -302,20 +336,23 @@ def image_split(ctx, field, subband, src):
              + (f' (predicted {src["rms_natural"] * 1e6:.0f})' if src.get('rms_natural') else '')
              + f'; flagged {src["flagged"]:.0%}, {n_ant} antennas; {state}')
     plots.image_quicklook(read_plane(f'{prefix}.image'), read_centre(f'{prefix}.psf', 128), cell,
-                          (x, y), f'{prefix}.png', title=title)
+                          (x, y), f'{prefix}.png', beam=dirty['beam'], uv=uv_tracks(vis), title=title)
     src['png'] = f'{prefix_rel}.png'
     src['image_prefix'] = prefix_rel
     tables = [f'{prefix}.{ext}' for ext in TCLEAN_EXTS if os.path.exists(f'{prefix}.{ext}')]
     ctasks.rmtables(tables)
-    print(f'[imaging] {field}/{subband}: {imsize} px at {cell} mas, peak {src["peak"] * 1e3:.2f} mJy '
-          f'({src["peak_snr"]:.1f} sigma) at {src["offset_mas"]:.0f} mas, rms {rms * 1e6:.0f} uJy, {state}')
+    return (f'{field}/{subband}: {imsize} px at {cell} mas, peak {src["peak"] * 1e3:.2f} mJy '
+            f'({src["peak_snr"]:.1f} sigma) at {src["offset_mas"]:.0f} mas, rms {rms * 1e6:.0f} uJy, {state}')
 
 
 def run(ctx):
     os.makedirs(ctx.path(layout.IMAGES), exist_ok=True)
+    todo = []
     for field, subbands in ctx.sources.items():
-        if not ctx.wanted(field):
-            continue
-        for subband, src in subbands.items():
-            image_split(ctx, field, subband, src)
-            ctx.save()
+        if ctx.wanted(field):
+            for subband, src in subbands.items():
+                todo.append((field, subband, src))
+    for field, subband, src in todo:
+        line = image_split(ctx, field, subband, src)
+        ctx.save()
+        print(f'[imaging] {line}')

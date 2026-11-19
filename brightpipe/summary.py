@@ -12,7 +12,6 @@ import statistics
 
 from . import layout
 
-
 def write(ctx):
     sections = [header, inputs, flagging, calibration, splits, images, catalog, footer]
     lines = []

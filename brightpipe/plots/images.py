@@ -3,13 +3,52 @@ detections sheet, rms check and peak histograms."""
 
 import numpy as np
 
-from .style import mpl, LOWER, UPPER
+from .style import mpl, ant_color, LOWER, UPPER
 
 
-def image_quicklook(image, psf, cell_mas, peak_xy, out, title=None, box_px=256):
-    """Three panels: the image around its peak at native resolution with the
-    phase centre marked, the PSF at the same scale, and the whole box
-    block-max downsampled with the peak marked. East is left."""
+def beam_patch(beam, xy, color):
+    """The measured beam (minor, major, sky PA) as an ellipse in a panel
+    whose x is east and y is north: the major axis points PA east of north"""
+    from matplotlib.patches import Ellipse
+    minor, major, pa = beam
+    return Ellipse(xy, width=major, height=minor, angle=90 - pa, fill=False, ec=color, lw=1.2)
+
+
+def uv_panel(ax, uv, beam=None):
+    """uv coverage of one split: both conjugates, coloured by the outer
+    antenna and labelled once per baseline, with the beam's long axis dashed
+    through the origin (the direction with the least coverage)"""
+    u, v, a1, a2, names = uv['u'], uv['v'], uv['a1'], uv['a2'], uv['names']
+    lim = 1.08 * max(float(np.abs(u).max()), float(np.abs(v).max()), 1e-6)
+    for i in range(len(names)):
+        for j in range(i + 1, len(names)):
+            m = (a1 == i) & (a2 == j)
+            if not m.any():
+                continue
+            color = ant_color(j)
+            ax.plot(np.r_[u[m], -u[m]], np.r_[v[m], -v[m]], '.', ms=2, color=color, alpha=0.7)
+            k = int(np.argmax(np.hypot(u[m], v[m])))
+            ax.annotate(f'{names[i]}-{names[j]}', (u[m][k], v[m][k]), xytext=(3, 3),
+                        textcoords='offset points', fontsize=6.5, color=color)
+    if beam:
+        d = np.radians(beam[2])
+        ax.plot([-lim * np.sin(d), lim * np.sin(d)], [-lim * np.cos(d), lim * np.cos(d)], '--',
+                color='#1a1a1a', lw=0.8, alpha=0.6)
+    ax.set_xlim(lim, -lim)
+    ax.set_ylim(-lim, lim)
+    ax.set_aspect('equal')
+    ax.set_xlabel('u (Mλ)')
+    ax.set_ylabel('v (Mλ)')
+    ax.set_title(f'uv coverage, {len(u)} unflagged rows' + (', beam long axis dashed' if beam else ''), fontsize=9)
+
+
+def image_quicklook(image, psf, cell_mas, peak_xy, out, beam=None, uv=None, title=None, box_px=96):
+    """Four panels: the whole box block-max downsampled with the peak boxed
+    and the phase centre ringed; the image around its peak at native
+    resolution with the phase centre ringed and the beam drawn in the
+    corner; the PSF at the same scale with the measured beam over it; and
+    the uv coverage. East is left. The cell is a third of the beam minor
+    axis, so the zoom is kept small."""
     plt = mpl()
     n = image.shape[0]
     c = n // 2
@@ -25,37 +64,52 @@ def image_quicklook(image, psf, cell_mas, peak_xy, out, title=None, box_px=256):
     m = (n // k) * k
     blocks = image[:m, :m].reshape(m // k, k, m // k, k).max(axis=(1, 3)) * 1e3
 
-    fig, axes = plt.subplots(1, 3, figsize=(13.5, 4.6))
+    fig, axes = plt.subplots(2, 2, figsize=(9.6, 9.2))
+    ax_field, ax_zoom, ax_psf, ax_uv = axes[0, 0], axes[0, 1], axes[1, 0], axes[1, 1]
+    ax_field.imshow(blocks, origin='lower', cmap='inferno',
+                    extent=[c * cell_mas, (c - m) * cell_mas, -c * cell_mas, (m - c) * cell_mas])
+    ax_field.plot((c - px) * cell_mas, (py - c) * cell_mas, 's', mfc='none', mec='cyan', ms=12)
+    ax_field.plot(0, 0, 'o', mfc='none', mec='cyan', ms=9, mew=1.0)
+    ax_field.set_title(f'whole box, block max over {k} px', fontsize=9)
+    ax_field.set_xlabel('mas east of the phase centre')
+    ax_field.set_ylabel('mas north')
+
     vmax = float(np.nanmax(cut))
     extent = [(c - x0) * cell_mas, (c - x1) * cell_mas, (y0 - c) * cell_mas, (y1 - c) * cell_mas]
-    axes[0].imshow(cut, origin='lower', cmap='inferno', vmin=-0.3 * vmax, vmax=vmax, extent=extent)
-    axes[0].plot(0, 0, '+', color='cyan', ms=12, mew=1.5)     # phase centre, if inside the cutout
-    axes[0].set_xlim(extent[0], extent[1])
-    axes[0].set_ylim(extent[2], extent[3])
-    axes[0].set_xlabel('mas east of the phase centre')
-    axes[0].set_ylabel('mas north')
-    axes[0].set_title(f'image around its peak (mJy), {box_px} px')
-    axes[1].imshow(psf_cut, origin='lower', cmap='RdBu_r', vmin=-1, vmax=1,
-                   extent=[hp * cell_mas, -hp * cell_mas, -hp * cell_mas, hp * cell_mas])
-    axes[1].set_title('PSF at the same scale')
-    axes[1].set_xlabel('mas')
-    axes[2].imshow(blocks, origin='lower', cmap='inferno',
-                   extent=[c * cell_mas, (c - m) * cell_mas, -c * cell_mas, (m - c) * cell_mas])
-    axes[2].plot((c - px) * cell_mas, (py - c) * cell_mas, 's', mfc='none', mec='cyan', ms=10)
-    axes[2].plot(0, 0, '+', color='cyan', ms=8, mew=1.0)
-    axes[2].set_title(f'whole box, block max over {k} px')
-    axes[2].set_xlabel('mas')
+    ax_zoom.imshow(cut, origin='lower', cmap='inferno', vmin=-0.3 * vmax, vmax=vmax, extent=extent)
+    ax_zoom.plot(0, 0, 'o', mfc='none', mec='cyan', ms=22, mew=1.2)
+    ax_zoom.set_xlim(extent[0], extent[1])
+    ax_zoom.set_ylim(extent[2], extent[3])
+    if beam:
+        corner = (extent[0] - 0.14 * (extent[0] - extent[1]), extent[2] + 0.14 * (extent[3] - extent[2]))
+        ax_zoom.add_patch(beam_patch(beam, corner, 'white'))
+    ax_zoom.set_title(f'around the peak (mJy), {box_px} px', fontsize=9)
+    ax_zoom.set_xlabel('mas east of the phase centre')
+
+    ax_psf.imshow(psf_cut, origin='lower', cmap='RdBu_r', vmin=-1, vmax=1,
+                  extent=[hp * cell_mas, -hp * cell_mas, -hp * cell_mas, hp * cell_mas])
+    if beam:
+        ax_psf.add_patch(beam_patch(beam, (0, 0), '#1a1a1a'))
+    ax_psf.set_title('PSF at the same scale' + (', measured beam drawn' if beam else ''), fontsize=9)
+    ax_psf.set_xlabel('mas')
+    ax_psf.set_ylabel('mas')
+
+    if uv:
+        uv_panel(ax_uv, uv, beam)
+    else:
+        ax_uv.set_axis_off()
     if title:
-        fig.suptitle(title, fontsize=9)
-    fig.tight_layout()
+        fig.suptitle(title, fontsize=9, wrap=True)
+    fig.tight_layout(rect=(0, 0, 1, 0.96))
     fig.savefig(out, dpi=100)
     plt.close(fig)
     return out
 
 
-def detections_sheet(panels, out, title=None, box_px=128):
+def detections_sheet(panels, out, title=None, box_px=96):
     """A grid of cutouts around the peak of each detected or marginal split,
-    read from the cutout FITS; ``panels`` = [{'fits', 'cell', 'peak', 'label'}]"""
+    read from the cutout FITS, with the beam drawn in the corner;
+    ``panels`` = [{'fits', 'cell', 'peak', 'beam', 'label'}]"""
     if not panels:
         return None
     plt = mpl()
@@ -74,8 +128,11 @@ def detections_sheet(panels, out, title=None, box_px=128):
         cut = data[y0:y1, x0:x1] * 1e3
         ax.set_axis_on()
         ax.grid(False)
-        ax.imshow(cut, origin='lower', cmap='inferno',
-                  extent=[(x - x0) * p['cell'], (x - x1) * p['cell'], (y0 - y) * p['cell'], (y1 - y) * p['cell']])
+        extent = [(x - x0) * p['cell'], (x - x1) * p['cell'], (y0 - y) * p['cell'], (y1 - y) * p['cell']]
+        ax.imshow(cut, origin='lower', cmap='inferno', extent=extent)
+        if p.get('beam'):
+            corner = (extent[0] - 0.16 * (extent[0] - extent[1]), extent[2] + 0.16 * (extent[3] - extent[2]))
+            ax.add_patch(beam_patch(p['beam'], corner, 'white'))
         ax.set_title(p['label'], fontsize=8)
         ax.set_xlabel('mas east of the peak', fontsize=7)
         ax.tick_params(labelsize=7)

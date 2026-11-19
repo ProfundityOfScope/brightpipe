@@ -10,13 +10,15 @@ carry imaging's numbers.
 REQUIRES = ('imaging',)   # steps that must be complete first
 DETECT_SNR = 6.0          # a detection on its own, in either band
 COUNTERPART_SNR = 4.0     # the other band counts at or above this, at the same position
-MATCH_LOBES = 3           # "same position": peaks within this many lobes of each other
+MATCH_BEAMS = 3           # "same position": peaks within this many beams of each other
 CLUSTER_ARCSEC = 1.0      # phase centres closer than this are one candidate
 LIMIT_SIGMA = 6.0         # flux limit for an empty box (the blind threshold)
 LIMIT_SIGMA_KNOWN = 3.0   # flux limit at a position the other band fixed
-FIT_BOX_LOBES = 3         # half-size of the PyBDSF box around the peak, in lobes
+FIT_BOX_MAJORS = 2        # half-size of the PyBDSF box around the peak, in beam major axes (the restored blob)
 THRESH_PIX = 5.0          # PyBDSF pixel and island thresholds, in the fixed rms
 THRESH_ISL = 3.0
+FLAG_MAXSIZE_FWHM = 0.2   # PyBDSF drops a Gaussian whose ellipse at this fraction of its FWHM leaves the
+                          # island; the beam's FWHM spans several comb teeth, so the default 0.5 drops every fit
 
 import os
 import csv
@@ -37,7 +39,7 @@ SPLIT_COLUMNS = [
     'deconv_min', 'deconv_pa', 'note']
 FIELD_COLUMNS = [
     'session', 'field', 'pointing', 'vlass', 'candidate_id', 'is_primary', 'class',
-    'pc_ra', 'pc_dec', 'ra', 'dec', 'offset_mas',
+    'pc_ra', 'pc_dec', 'ra', 'dec', 'offset_mas', 'pos_err_mas', 'beam_pa',
     'lower_peak_snr', 'lower_rms', 'lower_peak', 'lower_flux', 'lower_flux_err',
     'upper_peak_snr', 'upper_rms', 'upper_peak', 'upper_flux', 'upper_flux_err',
     'alpha', 'alpha_err', 'alpha_note', 'lower_n_ant', 'upper_n_ant', 'note']
@@ -114,18 +116,22 @@ def split_rows_for(ctx, src):
 
 
 def fit(ctx, src, base):
-    """PyBDSF inside FIT_BOX_LOBES lobes of the dirty peak, rms fixed"""
+    """PyBDSF inside FIT_BOX_MAJORS beam majors of the dirty peak, rms fixed,
+    every component the size of the restoring beam (the measured beam): the
+    survey's sources are points, and a free size along the ridge is
+    unconstrained"""
     field, subband = src['field'], src['subband']
     if bdsf is None:
         return [_row(SPLIT_COLUMNS, base, note='PyBDSF not installed')]
     x = src['peak_pixel'][0] - src['cutout_blc'][0]      # the peak inside the cutout FITS
     y = src['peak_pixel'][1] - src['cutout_blc'][1]
-    half = int(round(FIT_BOX_LOBES * src['lobe'][1] / src['cell']))
+    half = int(round(FIT_BOX_MAJORS * src['beam'][1] / src['cell']))
     box = (max(x - half, 0), x + half, max(y - half, 0), y + half)
     try:
         img = bdsf.process_image(ctx.path(src['fits']), thresh_isl=THRESH_ISL, thresh_pix=THRESH_PIX,
                                  mean_map='zero', rms_map=False, rms_value=src['rms'],
-                                 trim_box=box, quiet=True)
+                                 trim_box=box, fix_to_beam=True, flag_maxsize_fwhm=FLAG_MAXSIZE_FWHM,
+                                 quiet=True)
     except Exception as e:      # PyBDSF has died deep inside on some images
         note = f'bdsf {e.__class__.__name__}: {e}'
         print(f'[catalog] {field}/{subband}: {note}')
@@ -152,13 +158,13 @@ def fit(ctx, src, base):
 # ----------------------------------------------------------------------
 # per field
 def same_position(a, b):
-    """Peaks of two splits within MATCH_LOBES of the larger lobe"""
+    """Peaks of two splits within MATCH_BEAMS of the larger beam"""
     if a.get('peak_offset_mas') is None or b.get('peak_offset_mas') is None:
         return False
     dx = a['peak_offset_mas'][0] - b['peak_offset_mas'][0]
     dy = a['peak_offset_mas'][1] - b['peak_offset_mas'][1]
-    lobe = max(a['lobe'][1], b['lobe'][1])
-    return float(np.hypot(dx, dy)) <= MATCH_LOBES * lobe
+    beam = max(a['beam'][1], b['beam'][1])
+    return float(np.hypot(dx, dy)) <= MATCH_BEAMS * beam
 
 
 def classify(lower, upper):
@@ -240,6 +246,9 @@ def field_row(ctx, field, subbands, fits):
     if best is not None and kind != 'none':
         row['ra'], row['dec'] = peak_position(best)
         row['offset_mas'] = best['offset_mas']
+        # the beam's long axis over twice the SNR: the uncertain direction
+        row['pos_err_mas'] = round(best['beam'][1] / (2 * best['peak_snr']), 2)
+        row['beam_pa'] = best['beam'][2]
     if kind != 'none':
         row['alpha'], row['alpha_err'], row['alpha_note'] = spectral_index(
             lower, upper, row['lower_flux'], row['lower_flux_err'], row['upper_flux'], row['upper_flux_err'])
@@ -350,7 +359,7 @@ def make_plots(ctx, field_rows, suffix):
             if src.get('rms_natural'):
                 points.append((field, subband, src['rms_natural'], src['rms'], kinds.get(field, 'none')))
             if kinds.get(field) in ('detected', 'marginal') and src.get('fits'):
-                panels.append({'fits': ctx.path(src['fits']), 'cell': src['cell'],
+                panels.append({'fits': ctx.path(src['fits']), 'cell': src['cell'], 'beam': src['beam'],
                                'peak': (src['peak_pixel'][0] - src['cutout_blc'][0],
                                         src['peak_pixel'][1] - src['cutout_blc'][1]),
                                'label': f'{field} {subband}: {src["peak"] * 1e3:.2f} mJy, '
