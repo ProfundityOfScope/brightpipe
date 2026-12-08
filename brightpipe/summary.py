@@ -11,6 +11,7 @@ import glob
 import statistics
 
 from . import layout
+from .classes import FOUND
 
 def write(ctx):
     sections = [header, inputs, flagging, calibration, splits, images, catalog, footer]
@@ -203,13 +204,18 @@ def catalog(ctx):
     with open(path, newline='', encoding='utf-8') as f:
         for row in csv.DictReader(f):
             classes[row['class']] = classes.get(row['class'], 0) + 1
-            if row['class'] in ('detected', 'marginal'):
+            if row['class'] in FOUND:
                 detections.append(row)
     lines = ['## Catalog', '- fields: ' + ', '.join(f'{n} {c}' for c, n in sorted(classes.items()))]
     for row in detections:
         lines.append(f"  - {row['field']} ({row['class']}): lower {row['lower_peak_snr'] or '-'} sigma, "
                      f"upper {row['upper_peak_snr'] or '-'} sigma, offset {row['offset_mas'] or '-'} mas, "
                      f"alpha {row['alpha'] or '-'}")
+    ceiling = ctx.noise_ceiling
+    if ceiling:
+        lines.append(f"- noise ceiling in use {ceiling['in_use']} sigma; this session measures {ceiling['snr']} "
+                     f"({ceiling['field']} {ceiling['subband']}, deepest negative of {ceiling['images']} images "
+                     f"of fields without a dual-band detection)")
     return lines
 
 
