@@ -21,7 +21,7 @@ check(of.spw_for_reason('Syn 1 out of lock (L404)', spw_map) == '4~7', 'Syn 1 ma
 check(of.spw_for_reason('SYN 2 OUT OF LOCK', spw_map) == '0~3', 'mapping is case-insensitive')
 check(of.spw_for_reason('anything', None) == '', 'no mapping -> all spws')
 
-# rows: (ant, centre, interval[, reason]); 0.25 s integrations -> pad 0.125
+# rows: (ant, center, interval[, reason]); 0.25 s integrations -> pad 0.125
 rows = [('PT', 100.0, 10.0, 'Antenna azimith error'),
         ('PT', 104.0, 10.0, 'Antenna elevation error'),      # overlaps -> merged
         ('PT', 500.0, 1000.0, 'Syn 1 out of lock (L404)'),  # band-specific, separate key

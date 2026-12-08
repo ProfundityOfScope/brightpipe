@@ -10,7 +10,7 @@ range::
 The correlator (and casavlbitools' append_gc) write a single DPFU for all
 bands, so after import the MS has the wrong value in half the spws. The
 ``fixgains`` step picks, for each (antenna, spw), the group whose FREQ range
-contains the spw's centre frequency and writes its DPFU and polynomial into
+contains the spw's center frequency and writes its DPFU and polynomial into
 every matching GAIN_CURVE row. This module is the CASA-free part: parsing
 and selection.
 """

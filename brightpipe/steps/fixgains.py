@@ -4,7 +4,7 @@ Write the per-spw gain curves from the ANTAB into the MS GAIN_CURVE subtable.
 Runs after importdata and before apriorical (gencal caltype='gc' reads the
 subtable). The correlator wrote one DPFU per antenna for all bands; here each
 (antenna, spw) row gets the ANTAB group whose frequency range contains the
-spw centre, both polarization slots filled. Every row before and after is
+spw center, both polarization slots filled. Every row before and after is
 printed and written to work/support/gaincurve.txt. This is the one sanctioned
 table-tool write in the pipeline: a few hundred numbers, inspectable.
 """

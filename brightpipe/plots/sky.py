@@ -1,6 +1,6 @@
 """
 The session on the sky: the science targets and the calibrators they take
-their fringe-fit solutions from, coloured by flagged fraction, with the
+their fringe-fit solutions from, colored by flagged fraction, with the
 Galactic plane drawn in.
 """
 
@@ -60,7 +60,7 @@ def galactic_to_icrs(l, b):
 
 def project(ra, dec, ra0, dec0):
     """Stereographic about (ra0, dec0): x east and y north in degrees at the
-    centre; NaN on the far side of the sky"""
+    center; NaN on the far side of the sky"""
     d, a = np.radians(dec), np.radians(np.asarray(ra, float) - ra0)
     s0, c0 = np.sin(np.radians(dec0)), np.cos(np.radians(dec0))
     cosc = s0 * np.sin(d) + c0 * np.cos(d) * np.cos(a)
@@ -153,9 +153,9 @@ def sky_map(fields, pairs, out, title=None):
     if not shown:
         return None
 
-    centre = np.sum([unit(f['ra'], f['dec']) for f in shown], axis=0)
-    ra0 = np.degrees(np.arctan2(centre[1], centre[0])) % 360
-    dec0 = np.degrees(np.arctan2(centre[2], np.hypot(centre[0], centre[1])))
+    center = np.sum([unit(f['ra'], f['dec']) for f in shown], axis=0)
+    ra0 = np.degrees(np.arctan2(center[1], center[0])) % 360
+    dec0 = np.degrees(np.arctan2(center[2], np.hypot(center[0], center[1])))
     px, py = project([f['ra'] for f in shown], [f['dec'] for f in shown], ra0, dec0)
     x0, x1 = px.min() - PAD_DEG, px.max() + PAD_DEG
     y0, y1 = py.min() - PAD_DEG, py.max() + PAD_DEG
@@ -182,7 +182,7 @@ def sky_map(fields, pairs, out, title=None):
         ax.spines[side].set_visible(True)
     fig.canvas.draw()
 
-    # graticule, labelled where it leaves the bottom and the left edge
+    # graticule, labeled where it leaves the bottom and the left edge
     step = 5 if max(x1 - x0, y1 - y0) < 70 else 10
     for ra in np.arange(0, 360, step):
         dec = np.arange(-88.0, 88.5, 0.5)
@@ -283,15 +283,15 @@ AIM = '0.55'
 INK = '#1a1a1a'
 
 
-def centre_style(centre):
-    """Marker of a scheduled phase centre: round and blue inside its ellipse,
+def center_style(center):
+    """Marker of a scheduled phase center: round and blue inside its ellipse,
     square and orange outside; full when imaged, half when the data gave no
     image, hollow when its file is not in the data"""
-    colour = INSIDE if centre['inside'] else OUTSIDE
-    style = dict(marker='o' if centre['inside'] else 's', ms=8, mec=colour, mew=1.6, mfc=colour)
-    if not centre['on_disk']:
+    color = INSIDE if center['inside'] else OUTSIDE
+    style = dict(marker='o' if center['inside'] else 's', ms=8, mec=color, mew=1.6, mfc=color)
+    if not center['on_disk']:
         style['mfc'] = 'white'
-    elif centre['class'] == 'no data':
+    elif center['class'] == 'no data':
         style['fillstyle'] = 'left'
         style['markerfacecoloralt'] = 'white'
     return style
@@ -299,7 +299,7 @@ def centre_style(centre):
 
 def fermi_sheet(panels, out, circle_arcmin, with_selected=False, title=None):
     """One panel per Fermi source: its 95% ellipse, each pointing with the
-    circle its phase centres were taken from, and every scheduled centre.
+    circle its phase centers were taken from, and every scheduled center.
     ``panels`` come from ``association.selection_panels``."""
     if not panels:
         return None
@@ -340,18 +340,18 @@ def fermi_sheet(panels, out, circle_arcmin, with_selected=False, title=None):
             ax.plot(east, north, 'x', color=MISSED, ms=8, mew=2.0, zorder=4)
             reach = max(reach, abs(east), abs(north))
             count['far'] += 1
-        for centre in panel['centres']:
-            east, north = project(centre['ra'], centre['dec'], panel['ra'], panel['dec'])
+        for center in panel['centers']:
+            east, north = project(center['ra'], center['dec'], panel['ra'], panel['dec'])
             east, north = float(east) * 60, float(north) * 60
-            ax.plot(east, north, ls='', zorder=5, **centre_style(centre))
-            if centre['name'] in beside:
+            ax.plot(east, north, ls='', zorder=5, **center_style(center))
+            if center['name'] in beside:
                 ax.plot(east, north, ls='', marker='D', ms=13, mec=MISSED, mfc='none', mew=1.6, zorder=6)
-            if centre['class'] in ('detected', 'marginal'):
+            if center['class'] in ('detected', 'marginal'):
                 ax.plot(east, north, ls='', marker='o', ms=16, mec=INK, mfc='none', zorder=6,
-                        mew=1.4 if centre['class'] == 'detected' else 0.7)
-            ax.annotate(centre['name'], (east, north), xytext=(6, 5), textcoords='offset points',
+                        mew=1.4 if center['class'] == 'detected' else 0.7)
+            ax.annotate(center['name'], (east, north), xytext=(6, 5), textcoords='offset points',
                         fontsize=6, color=INK, zorder=7)
-            count['inside' if centre['inside'] else 'outside'] += 1
+            count['inside' if center['inside'] else 'outside'] += 1
         reach *= 1.08
         ax.set_xlim(reach, -reach)        # east to the left
         ax.set_ylim(-reach, reach)
@@ -362,11 +362,11 @@ def fermi_sheet(panels, out, circle_arcmin, with_selected=False, title=None):
     handles = [
         Line2D([], [], color=INK, lw=1.3, label='Fermi 95% ellipse: the selection chose the VLASS sources inside it'),
         Line2D([], [], color=AIM, lw=1.0, ls='--', marker='+', ms=9,
-               label=f'pointing and the {circle_arcmin:.0f} arcmin circle its phase centres were taken from'),
+               label=f'pointing and the {circle_arcmin:.0f} arcmin circle its phase centers were taken from'),
         Line2D([], [], ls='', marker='o', ms=8, mec=INSIDE, mfc=INSIDE,
-               label=f"phase centre inside its ellipse ({count['inside']})"),
+               label=f"phase center inside its ellipse ({count['inside']})"),
         Line2D([], [], ls='', marker='s', ms=8, mec=OUTSIDE, mfc=OUTSIDE,
-               label=f"phase centre outside its ellipse, not part of the selection ({count['outside']})"),
+               label=f"phase center outside its ellipse, not part of the selection ({count['outside']})"),
         Line2D([], [], ls='', marker='o', ms=8, mec='0.3', mfc='0.3', label='full: imaged'),
         Line2D([], [], ls='', marker='o', ms=8, mec='0.3', mfc='0.3', mew=1.6, fillstyle='left',
                markerfacecoloralt='white', label='half: in the data, no image'),
@@ -376,11 +376,11 @@ def fermi_sheet(panels, out, circle_arcmin, with_selected=False, title=None):
     ]
     if with_selected:
         handles.append(Line2D([], [], ls='', marker='x', ms=8, mec=MISSED, mew=2.0,
-                              label=f"selected source with no phase centre ({count['far']})"))
+                              label=f"selected source with no phase center ({count['far']})"))
         handles.append(Line2D([], [], ls='', marker='D', ms=11, mec=MISSED, mfc='none', mew=1.6,
-                              label=f"this centre took the place of a selected source beside it ({count['beside']})"))
+                              label=f"this center took the place of a selected source beside it ({count['beside']})"))
     fig.legend(handles=handles, loc='lower center', ncol=2, frameon=False, fontsize=9)
-    fig.suptitle((title or 'Scheduled phase centres and their Fermi ellipses')
+    fig.suptitle((title or 'Scheduled phase centers and their Fermi ellipses')
                  + '\narcmin from the Fermi position, east to the left', fontsize=11)
     height = 3.7 * nrow + legend_in
     fig.tight_layout(rect=(0, legend_in / height, 1, 1 - 0.25 / height), h_pad=2.6)

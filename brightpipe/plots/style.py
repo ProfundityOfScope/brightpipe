@@ -1,4 +1,4 @@
-"""Shared look of the diagnostic plots: the colours, the Agg backend, the time axes."""
+"""Shared look of the diagnostic plots: the colors, the Agg backend, the time axes."""
 
 import numpy as np
 

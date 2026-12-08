@@ -3,6 +3,7 @@ time, amplitude against uv distance, the field-by-antenna flag matrix, and
 the weights against time."""
 
 import os
+import re
 import numpy as np
 
 from .. import ms
@@ -12,7 +13,7 @@ from .style import mpl, hours, gapped, ut_label, ant_color, LOWER, UPPER, FLAGGE
 def _split_vis(path):
     """A split MS as per-row arrays: time, antennas, spw, scan, uv distance
     in wavelengths, and the vector average over unflagged channels (NaN if
-    none). First polarisation only."""
+    none). First polarization only."""
     import casatools
     tb = casatools.table()
     tb.open(path)
@@ -74,7 +75,7 @@ def on_scan_axis(time, scan, slots):
 
 def calibrator_vis(paths, out, title=None):
     """Corrected visibilities of one calibrator, scan by scan: a row per
-    antenna with data, its baselines coloured by the other antenna; amplitude
+    antenna with data, its baselines colored by the other antenna; amplitude
     and phase per subband. The x axis is the scans side by side with the
     time between them left out, so they can be compared. ``paths`` =
     {subband: split MS}."""
@@ -135,7 +136,7 @@ def calibrator_vis(paths, out, title=None):
 
 def amp_vs_uvdist(splits, out, title=None):
     """Amplitude against uv distance for the amplitude calibrators, a panel
-    per field with its subbands in their colours on one pair of axes;
+    per field with its subbands in their colors on one pair of axes;
     ``splits`` = [(field, subband, path)]. One point per baseline and scan;
     each baseline is named once, at its longest spacing."""
     plt = mpl()
@@ -188,9 +189,36 @@ def amp_vs_uvdist(splits, out, title=None):
     return out
 
 
+SPREAD_MARK = 0.05      # a cell is marked when its phase centers differ by more than this
+
+
+def pointing_rows(sources):
+    """(label, fields, is_cal) per row of the matrix: the phase centers of
+    one pointing (P<nnn>P<mm> names sharing P<nnn>) share a row, every other
+    field has its own. Science rows first."""
+    groups = {}
+    for field in sorted(sources):
+        m = re.match(r'(P\d+)P\d+$', field)
+        key = m.group(1) if m else field
+        groups.setdefault(key, []).append(field)
+    rows = []
+    for key, fields in groups.items():
+        is_cal = False
+        for f in fields:
+            for e in sources[f].values():
+                if e['is_cal']:
+                    is_cal = True
+        label = fields[0] if len(fields) == 1 else f'{key} ({len(fields)} centers)'
+        rows.append((label, fields, is_cal))
+    rows.sort(key=lambda r: (r[2], r[0]))
+    return rows
+
+
 def field_antenna_matrix(sources, out, title=None):
-    """Fields x antennas: flagged fraction of each antenna's baselines in the
-    calibrated split, one panel per subband; grey = antenna absent."""
+    """Pointings x antennas: flagged fraction of each antenna's baselines in
+    the calibrated splits, one panel per subband; gray = antenna absent. A
+    pointing with several phase centers shows their mean, with a dot where
+    the centers differ by more than SPREAD_MARK."""
     plt = mpl()
     subbands = sorted({sb for v in sources.values() for sb in v})
     ants = set()
@@ -198,34 +226,41 @@ def field_antenna_matrix(sources, out, title=None):
         for e in v.values():
             ants |= set(e.get('ant_flagged') or {})
     ants = sorted(ants)
-    fields = sorted(sources, key=lambda f: (any(e['is_cal'] for e in sources[f].values()), f))
-    fig, axes = plt.subplots(1, len(subbands), figsize=(0.75 * len(ants) * len(subbands) + 2.5, 0.22 * len(fields) + 1.8),
+    rows = pointing_rows(sources)
+    fig, axes = plt.subplots(1, len(subbands), figsize=(0.75 * len(ants) * len(subbands) + 2.5, 0.22 * len(rows) + 1.8),
                              sharey=True, squeeze=False)
     for ax, sb in zip(axes[0], subbands):
-        m = np.full((len(fields), len(ants)), np.nan)
-        for i, field in enumerate(fields):
-            e = sources[field].get(sb)
-            if not e or not e.get('ant_flagged'):
-                continue
+        m = np.full((len(rows), len(ants)), np.nan)
+        spread = np.zeros((len(rows), len(ants)))
+        for i, (label, fields, is_cal) in enumerate(rows):
             for j, a in enumerate(ants):
-                if a in e['ant_flagged']:
-                    m[i, j] = e['ant_flagged'][a]
+                values = []
+                for field in fields:
+                    e = sources[field].get(sb)
+                    if e and e.get('ant_flagged') and a in e['ant_flagged']:
+                        values.append(e['ant_flagged'][a])
+                if values:
+                    m[i, j] = np.mean(values)
+                    spread[i, j] = max(values) - min(values)
         ax.set_facecolor(FLAGGED)
         ax.imshow(m, cmap='Blues', vmin=0, vmax=1, aspect='auto')
         ax.set_xticks(range(len(ants)), ants)
         ax.set_title(sb)
         ax.grid(False)
-        for i in range(len(fields)):
+        for i in range(len(rows)):
             for j in range(len(ants)):
                 v = m[i, j]
-                if np.isfinite(v):
-                    ax.text(j, i, f'{v:.2f}'[1:] if v < 1 else '1.0', ha='center', va='center', fontsize=6,
-                            color='white' if v > 0.55 else '#1a1a1a')
-    axes[0, 0].set_yticks(range(len(fields)), fields, fontsize=7)
-    for label, field in zip(axes[0, 0].get_yticklabels(), fields):
-        if any(e['is_cal'] for e in sources[field].values()):
+                if not np.isfinite(v):
+                    continue
+                ax.text(j, i, f'{v:.2f}'[1:] if v < 0.995 else '1.0', ha='center', va='center', fontsize=6,
+                        color='white' if v > 0.55 else '#1a1a1a')
+                if spread[i, j] > SPREAD_MARK:
+                    ax.plot(j + 0.36, i - 0.22, 'o', ms=3, color=UPPER, mec='white', mew=0.4)
+    axes[0, 0].set_yticks(range(len(rows)), [r[0] for r in rows], fontsize=7)
+    for label, row in zip(axes[0, 0].get_yticklabels(), rows):
+        if row[2]:
             label.set_color('#E69F00')
-    fig.suptitle(title or 'Flagged fraction per field and antenna after calibration (orange names: calibrators)', y=0.995)
+    fig.suptitle(title or 'Flagged fraction per pointing and antenna after calibration', y=0.995)
     fig.tight_layout(rect=(0, 0, 1, 0.98))
     fig.savefig(out, dpi=150)
     plt.close(fig)

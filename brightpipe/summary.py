@@ -72,7 +72,7 @@ def inputs(ctx):
                 off_axis += 1
         parts = [f'{n} {role}' for role, n in sorted(roles.items())]
         lines.append(f"- schedule {sched['key_file']}: {', '.join(parts)}; "
-                     f"{len(pointings)} pointings, {off_axis} centres more than 3' off axis")
+                     f"{len(pointings)} pointings, {off_axis} centers more than 3' off axis")
     if ctx.gains:
         lines.append(f"- gain curves from {ctx.gains['file']} (sha256 {ctx.gains['sha256']})")
     if ctx.online_flags:
@@ -120,7 +120,7 @@ def calibration(ctx):
         lines.append(f'- fringe-fit solutions kept per antenna: {solved}')
         for w in ff.get('weak_scans', []):
             lines.append(f"  - scan {w['scan']} ({w['field']}): {w['solved']:.0%} solved; "
-                         f"science scans beside it: {', '.join(w['science_neighbours']) or 'none'}")
+                         f"science scans beside it: {', '.join(w['science_neighbors']) or 'none'}")
     if ctx.bandpass:
         b = ctx.bandpass
         lines.append(f"- bandpass on scans {b['scans']} ({', '.join(b['fields'])})"
@@ -158,7 +158,7 @@ def splits(ctx):
             lines.append(f"  - more than half flagged: {', '.join(lost)}")
     bright = [(f, s, e['snr_center']) for f, s, e in sci if (e.get('snr_center') or 0) > 5]
     if bright:
-        lines.append('- coherent flux at the phase centre above 5 sigma: '
+        lines.append('- coherent flux at the phase center above 5 sigma: '
                      + ', '.join(f'{f} {s} ({v:.0f})' for f, s, v in bright))
     return lines
 
@@ -181,7 +181,7 @@ def images(ctx):
     for f, s, e in imaged:
         if e['peak_snr'] >= detect:
             lines.append(f"  - {f} {s}: {e['peak'] * 1e3:.2f} mJy at {e['peak_snr']:.1f} sigma, "
-                         f"{e['offset_mas']:.0f} mas from the phase centre"
+                         f"{e['offset_mas']:.0f} mas from the phase center"
                          + ('' if e.get('clean_ok', True) else ' (clean failed)'))
     ratios = [e['rms_ratio'] for f, s, e in imaged if e.get('rms_ratio')]
     if ratios:

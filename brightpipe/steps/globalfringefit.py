@@ -64,12 +64,12 @@ def solution_summary(table, scans, ctx):
         if fraction >= 0.5:
             continue
         i = order.index(int(s))
-        neighbours = []
+        neighbors = []
         for j in (i - 1, i + 1):
             if 0 <= j < len(order) and ctx.is_science(scans[order[j]]['field']):
-                neighbours.append(f'{order[j]} ({scans[order[j]]["field"]})')
+                neighbors.append(f'{order[j]} ({scans[order[j]]["field"]})')
         weak.append({'scan': int(s), 'field': scans[int(s)]['field'], 'solved': round(fraction, 2),
-                     'science_neighbours': neighbours})
+                     'science_neighbors': neighbors})
     return {'solved_fraction': kept, 'weak_scans': weak}
 
 
@@ -113,7 +113,7 @@ def run(ctx):
     ctx.fringefit = solution_summary(gff, ms.scan_info(vis), ctx)
     for w in ctx.fringefit['weak_scans']:
         print(f"[gff] scan {w['scan']} ({w['field']}): {w['solved']:.0%} of solutions kept; "
-              f"science scans beside it: {', '.join(w['science_neighbours']) or 'none'}")
+              f"science scans beside it: {', '.join(w['science_neighbors']) or 'none'}")
     ctx.save()
 
     flags.probe_cal_flags(ctx, 'fringefitting')

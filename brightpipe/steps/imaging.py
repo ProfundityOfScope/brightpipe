@@ -113,7 +113,7 @@ def offgrid_weight(baseline, w_row, lam, cell_mas):
 
 def beam_widths(psf, cell_mas, step_deg=5):
     """(minor FWHM, major FWHM, sky position angle of the major axis) of the
-    PSF main beam in mas and degrees. Along each line through the centre the
+    PSF main beam in mas and degrees. Along each line through the center the
     beam ends at the half-maximum crossing (interpolated between pixels) or
     at the first dip, whichever comes first: along the comb of a sparse
     array the sidelobes stay above half maximum, and without the dip rule
@@ -149,7 +149,7 @@ def beam_widths(psf, cell_mas, step_deg=5):
     return minor, major, float((180 - pa_major) % 180)
 
 
-def read_centre(path, half_px):
+def read_center(path, half_px):
     """The central (2 half_px + 1)^2 pixels of a CASA image, as [y, x]"""
     ia = ctools.image()
     ia.open(path)
@@ -234,7 +234,7 @@ def image_stats(path):
 def psf_stats(prefix, cell):
     """Beam widths and the largest sidelobe within SIDELOBE_RADIUS_MAS"""
     half = max(int(SIDELOBE_RADIUS_MAS / cell) + 2, 32)
-    psf = read_centre(prefix + '.psf', half)
+    psf = read_center(prefix + '.psf', half)
     minor, major, pa = beam_widths(psf, cell)
     c = psf.shape[0] // 2
     yy, xx = np.mgrid[-c:c + 1, -c:c + 1]
@@ -304,7 +304,7 @@ def image_split(ctx, field, subband, src):
     src['n_ant'] = n_ant
     src.update(image_prefix=None, fits=None, residual=None, cutout_blc=None, png=None, skipped=None)
     if src.get('duplicate_of'):
-        src['skipped'] = f'duplicate phase centre of {src["duplicate_of"]}'
+        src['skipped'] = f'duplicate phase center of {src["duplicate_of"]}'
     elif n_ant < MIN_ANTENNAS:
         src['skipped'] = f'{n_ant} usable antennas, {MIN_ANTENNAS} needed'
     clear_products(prefix)
@@ -323,8 +323,8 @@ def image_split(ctx, field, subband, src):
     dirty = dirty_image(vis, field, prefix, cell, imsize)
     rms = dirty['rms']
     x, y = dirty['peak_pixel']
-    centre = imsize // 2
-    east, north = -(x - centre) * cell, (y - centre) * cell
+    center = imsize // 2
+    east, north = -(x - center) * cell, (y - center) * cell
     src.update(cell=cell, imsize=imsize, box_arcsec=box, offgrid_weight=offgrid,
                beam=dirty['beam'], psf_sidelobe=dirty['psf_sidelobe'],
                rms=rms, rms_ratio=rms / src['rms_natural'] if src.get('rms_natural') else None,
@@ -353,7 +353,7 @@ def image_split(ctx, field, subband, src):
              f'({src["peak_snr"]:.1f} sigma) at {src["offset_mas"]:.0f} mas; rms {rms * 1e6:.0f} uJy'
              + (f' (predicted {src["rms_natural"] * 1e6:.0f})' if src.get('rms_natural') else '')
              + f'; flagged {src["flagged"]:.0%}, {n_ant} antennas; {state}')
-    plots.image_quicklook(read_plane(f'{prefix}.image'), read_centre(f'{prefix}.psf', 128), cell,
+    plots.image_quicklook(read_plane(f'{prefix}.image'), read_center(f'{prefix}.psf', 128), cell,
                           (x, y), f'{prefix}.png', beam=dirty['beam'], uv=uv_tracks(vis), title=title)
     src['png'] = f'{prefix_rel}.png'
     src['image_prefix'] = prefix_rel

@@ -78,9 +78,12 @@ def flag_occupancy(vis, out, subbands=None, bin_s=30.0, title=None, t0=None):
     groups = {name: spw_set(sel) for name, sel in subbands.items()}
     colors = [LOWER, UPPER] + SPW_COLORS[2:]
 
-    # scan boundaries
-    order = np.argsort(t); sc = scan[order]; hs = h[order]
-    starts = hs[np.r_[True, sc[1:] != sc[:-1]]]
+    # scan boundaries: the first sample of each scan, once per start time
+    # (phase centers observed together share theirs)
+    starts = set()
+    for s in np.unique(scan):
+        starts.add(round(float(h[scan == s].min()), 5))
+    starts = sorted(starts)
 
     fig, axes = plt.subplots(len(names), 1, figsize=(11, 1.25 * len(names) + 1.2), sharex=True)
     axes = np.atleast_1d(axes)
@@ -125,7 +128,7 @@ def _caltable(path, param):
 
 def tsys_plot(caltable, out, clip=None, title=None, t0=None):
     """Tsys solutions versus time, one panel per antenna, one color per spw;
-    flagged solutions in grey. Log y. Clip limits drawn if given."""
+    flagged solutions in gray. Log y. Clip limits drawn if given."""
     plt = mpl()
     d = _caltable(caltable, 'FPARAM')
     val = d['val'][0, 0, :]; flg = d['flag'][0, 0, :]
@@ -154,7 +157,7 @@ def tsys_plot(caltable, out, clip=None, title=None, t0=None):
         ax.set_ylabel(f'{d["names"][a]}\nTsys (K)')
     axes[0].legend(loc='lower center', bbox_to_anchor=(0.5, 1.02), ncol=8, frameon=False, fontsize=7, markerscale=2)
     axes[-1].set_xlabel(ut_label(t0))
-    fig.suptitle(title or f'Tsys solutions ({os.path.basename(caltable)}); grey x = flagged'
+    fig.suptitle(title or f'Tsys solutions ({os.path.basename(caltable)}); gray x = flagged'
                           + (f', dashed = clip {clip} K' if clip else ''), y=0.995)
     fig.tight_layout(rect=(0, 0, 1, 0.97))
     fig.savefig(out, dpi=150)
@@ -164,7 +167,7 @@ def tsys_plot(caltable, out, clip=None, title=None, t0=None):
 
 def accor_plot(caltable, out, title=None, t0=None):
     """Autocorrelation normalization amplitude versus time, one panel per
-    antenna, one color per spw; flagged solutions in grey."""
+    antenna, one color per spw; flagged solutions in gray."""
     plt = mpl()
     d = _caltable(caltable, 'CPARAM')
     amp = np.abs(d['val'][0, 0, :]); flg = d['flag'][0, 0, :]
@@ -189,7 +192,7 @@ def accor_plot(caltable, out, title=None, t0=None):
         ax.set_ylabel(f'{d["names"][a]}\n|accor|')
     axes[0].legend(loc='lower center', bbox_to_anchor=(0.5, 1.02), ncol=8, frameon=False, fontsize=7)
     axes[-1].set_xlabel(ut_label(t0))
-    fig.suptitle(title or f'Autocorrelation normalization ({os.path.basename(caltable)}); grey x = flagged', y=0.995)
+    fig.suptitle(title or f'Autocorrelation normalization ({os.path.basename(caltable)}); gray x = flagged', y=0.995)
     fig.tight_layout(rect=(0, 0, 1, 0.97))
     fig.savefig(out, dpi=150)
     plt.close(fig)
@@ -211,8 +214,8 @@ def _edge_channels(selection):
 
 
 def bandpass_plot(caltable, out, edges=None, title=None):
-    """Normalised bandpass amplitude and phase per channel, one row per
-    antenna, spws overlaid; grey bands are the flagged edge channels."""
+    """Normalized bandpass amplitude and phase per channel, one row per
+    antenna, spws overlaid; gray bands are the flagged edge channels."""
     plt = mpl()
     d = _caltable(caltable, 'CPARAM')
     names = d['names']
@@ -226,7 +229,7 @@ def bandpass_plot(caltable, out, edges=None, title=None):
             rows = np.where((d['ant'] == a) & (d['spw'] == s))[0]
             if rows.size == 0:
                 continue
-            val = d['val'][0, :, rows[0]].copy()        # first polarisation
+            val = d['val'][0, :, rows[0]].copy()        # first polarization
             val[d['flag'][0, :, rows[0]]] = np.nan
             color = SPW_COLORS[s % 8]
             ax_amp.plot(np.abs(val), color=color, lw=1.1, label=f'spw {s}')
@@ -238,7 +241,7 @@ def bandpass_plot(caltable, out, edges=None, title=None):
         lo, hi = ax_phase.get_ylim()          # the refant's phase is zero: keep a readable range
         if hi - lo < 20:
             ax_phase.set_ylim(-10, 10)
-    axes[0, 0].set_title('amplitude (normalised)')
+    axes[0, 0].set_title('amplitude (normalized)')
     axes[0, 1].set_title('phase (deg)')
     axes[-1, 0].set_xlabel('channel')
     axes[-1, 1].set_xlabel('channel')
@@ -332,7 +335,7 @@ def sbd_plot(caltable, out, minsnr=None, title=None):
     fld = sorted({d['fields'][i] for i in d['field']})
     ref = sorted({names[r] for r in d['ref'] if r >= 0})
     fig.suptitle(title or f'Single-band delays ({os.path.basename(caltable)}): scan {",".join(map(str, scan))} '
-                          f'on {",".join(fld)}, refant {",".join(ref)}; grey x = no solution', y=0.995)
+                          f'on {",".join(fld)}, refant {",".join(ref)}; gray x = no solution', y=0.995)
     fig.tight_layout(rect=(0, 0, 1, 0.97))
     fig.savefig(out, dpi=150)
     plt.close(fig)
@@ -342,7 +345,7 @@ def sbd_plot(caltable, out, minsnr=None, title=None):
 def fringe_plot(caltable, out, minsnr=None, title=None, t0=None):
     """Fringe-fit solutions versus time, one row per antenna: phase, delay
     and rate relative to the reference antenna, and SNR. One color per spw;
-    failed solutions as grey x along the bottom of the SNR panel."""
+    failed solutions as gray x along the bottom of the SNR panel."""
     plt = mpl()
     d = _rereference(_fringe_table(caltable))
     names = d['names']
@@ -392,7 +395,7 @@ def fringe_plot(caltable, out, minsnr=None, title=None, t0=None):
         ax.set_xlabel(ut_label(t0))
     fig.legend(loc='upper center', ncol=len(spws), frameon=False, fontsize=7, markerscale=2.5,
                bbox_to_anchor=(0.5, 0.985))
-    fig.suptitle(title or f'Fringe-fit solutions ({os.path.basename(caltable)}); grey x = no solution'
+    fig.suptitle(title or f'Fringe-fit solutions ({os.path.basename(caltable)}); gray x = no solution'
                           + (f', dashed = minsnr {minsnr:g}' if minsnr else ''), y=0.995, fontsize=10)
     fig.tight_layout(rect=(0, 0, 1, 0.95))
     fig.savefig(out, dpi=150)
@@ -431,7 +434,7 @@ def fringe_matrix(caltable, out, scans=None, title=None):
                 ax.text(j, i, f'{int(v)}', ha='center', va='center', fontsize=7,
                         color='white' if v > 0.6 * nspw else '#1a1a1a')
     ax.set_title(title or f'Fringe-fit solutions per scan ({os.path.basename(caltable)}): '
-                          f'spws solved out of {nspw}; grey = antenna not in scan', fontsize=10)
+                          f'spws solved out of {nspw}; gray = antenna not in scan', fontsize=10)
     fig.colorbar(im, ax=ax, fraction=0.02, pad=0.01, label='spws with a solution')
     fig.tight_layout()
     fig.savefig(out, dpi=150)
@@ -444,7 +447,7 @@ def flags_by_scan(report_path, out, after=None, before=None, scans=None, roles=N
     ``after`` (default: the last stage with per-scan data), black ticks for
     ``before`` (default: the stage before it). With ``roles`` (scan ->
     'science'/'calibrator') science and calibrator scans get different hues
-    and science scans are labelled with their field."""
+    and science scans are labeled with their field."""
     plt = mpl()
     with open(report_path, encoding='utf-8') as f:
         hist = [e for e in json.load(f) if e.get('scan')]
