@@ -3,6 +3,7 @@ detections sheet, band offsets, peak positions, rms check and peak histograms.""
 
 import numpy as np
 
+from ..classes import FOUND
 from .style import mpl, ant_color, LOWER, UPPER
 
 
@@ -110,19 +111,21 @@ PANEL_IN = 2.5            # side of a detections-sheet panel, inches
 FIELDS_PER_ROW = 2        # fields side by side on the detections sheet
 
 
-def detections_sheet(rows, out, title=None, match=None):
-    """One block per detected or marginal field and one panel per subband,
-    the panels of a block centered on the same sky position at the same scale,
-    so the peaks of the subbands can be compared. ``rows`` = [{'field', 'of'
-    (the subband whose peak is the center), 'center' (mas east, north of the
-    phase center), 'half' (mas), 'tolerance' (the match ellipse: semi-axes
-    along and across the beam in mas, and its PA), 'verdict' (the line under
-    the field name), 'bands': [{'label', 'fits', 'cell', 'origin' (pixel of
-    the phase center in the FITS), 'peak' (mas east, north of the phase
-    center), 'beam'}]}]. A band without a FITS gets a gray panel; each
-    band's own peak is ringed, and a ring inside the ellipse is the same
-    position. ``match`` names the ellipse in the legend. Every panel is
-    placed in inches, so the sheet grows with the fields and never stretches."""
+def detections_sheet(rows, out, classes, title=None, match=None):
+    """One block per field with a detection or candidate and one panel per
+    subband, the panels of a block centered on the same sky position at the
+    same scale, so the peaks of the subbands can be compared. ``rows`` =
+    [{'field', 'class', 'of' (the subband whose peak is the center), 'center'
+    (mas east, north of the phase center), 'half' (mas), 'tolerance' (the
+    match ellipse: semi-axes along and across the beam in mas, and its PA),
+    'bands': [{'label', 'fits', 'cell', 'origin' (pixel of the phase center
+    in the FITS), 'peak' (mas east, north of the phase center), 'beam'}]}].
+    ``classes`` is the order of the classes: the fields of each start on a
+    new line under a thin rule, and each block is headed "field: class". A
+    band without a FITS gets a gray panel; each band's own peak is ringed,
+    and a ring inside the ellipse is the same position. ``match`` names the
+    ellipse in the legend. Every panel is placed in inches, so the sheet
+    grows with the fields and never stretches."""
     if not rows:
         return None
     plt = mpl()
@@ -132,22 +135,40 @@ def detections_sheet(rows, out, title=None, match=None):
     green = '#7CFC00'
     ncol = max(len(row['bands']) for row in rows)
     per_row = min(FIELDS_PER_ROW, len(rows))
-    nrow = int(np.ceil(len(rows) / per_row))
+    # where each block goes: (line, column, first of its class)
+    placed = []
+    line = -1
+    for kind in classes:
+        column = per_row
+        first = True
+        for row in rows:
+            if row['class'] != kind:
+                continue
+            if column == per_row:
+                line += 1
+                column = 0
+            placed.append((row, line, column, first and column == 0))
+            first = False
+            column += 1
+    nrow = line + 1
     inner, outer = 0.55, 1.0                        # between the panels of a field, and between fields
     left, right, top, bottom = 0.7, 0.3, 0.75, 0.7
-    above, below = 0.95, 0.5                        # over a panel: field, verdict, band title; under it: the axis
+    above, below = 0.75, 0.5                        # over a panel: the heading and the band title; under it: the axis
     block = ncol * PANEL_IN + (ncol - 1) * inner
     width = left + per_row * block + (per_row - 1) * outer + right
     pitch = above + PANEL_IN + below
     height = top + nrow * pitch + bottom
     fig = plt.figure(figsize=(width, height))
-    for i, row in enumerate(rows):
+    for row, line, column, opens_class in placed:
         half = row['half']
         east0, north0 = row['center']
-        x0 = left + (i % per_row) * (block + outer)
-        y0 = height - top - (i // per_row) * pitch - above - PANEL_IN
-        fig.text(x0 / width, (y0 + PANEL_IN + 0.72) / height, row['field'], fontsize=9.5, fontweight='bold', va='bottom')
-        fig.text(x0 / width, (y0 + PANEL_IN + 0.52) / height, row.get('verdict') or '', fontsize=7.5, va='bottom')
+        x0 = left + column * (block + outer)
+        y0 = height - top - line * pitch - above - PANEL_IN
+        fig.text(x0 / width, (y0 + PANEL_IN + 0.5) / height, f"{row['field']}: {row['class']}",
+                 fontsize=9.5, fontweight='bold', va='bottom')
+        if opens_class and line > 0:
+            y_rule = (y0 + PANEL_IN + above + 0.02) / height
+            fig.add_artist(Line2D([left / width, 1 - right / width], [y_rule, y_rule], color='0.6', lw=0.8))
         for j, band in enumerate(row['bands']):
             ax = fig.add_axes([(x0 + j * (PANEL_IN + inner)) / width, y0 / height, PANEL_IN / width, PANEL_IN / height])
             ax.grid(False)
@@ -212,7 +233,7 @@ def peak_positions(points, out, title=None):
     named = {}        # one label per detected field, with the SNR of each subband
     for field, sb, east, north, snr, kind, box in points:
         color = colors.get(sb, '#444444')
-        found = kind in ('detected', 'marginal')
+        found = kind in FOUND
         ax.plot(east / 1e3, north / 1e3, 'o', ms=3 + 0.8 * max(snr - 3, 0), color=color,
                 mfc=color if found else 'none', mew=1.0)
         if found:
@@ -230,7 +251,7 @@ def peak_positions(points, out, title=None):
     ax.set_ylabel('arcsec north')
     handles = [plt.Line2D([], [], marker='o', ls='', color=LOWER, mfc='none', label='lower'),
                plt.Line2D([], [], marker='o', ls='', color=UPPER, mfc='none', label='upper'),
-               plt.Line2D([], [], marker='o', ls='', color='#444444', label='field detected or marginal'),
+               plt.Line2D([], [], marker='o', ls='', color='#444444', label='field with a detection or candidate'),
                plt.Line2D([], [], color='#1a1a1a', lw=0.8, ls='--', alpha=0.6,
                           label=f'search box, {boxes[0]:g}" to {boxes[-1]:g}" half-width')]
     ax.legend(handles=handles, frameon=False, fontsize=7, loc='upper center', bbox_to_anchor=(0.5, -0.1), ncol=2)
@@ -253,7 +274,7 @@ def band_offsets(points, out, majors, minors, title=None):
     fig, ax = plt.subplots(figsize=(6.6, 5.8))
     n_noise = 0
     for field, kind, along, across in points:
-        found = kind in ('detected', 'marginal')
+        found = kind in FOUND
         if not found:
             n_noise += 1
         x, y = max(across, floor), max(along, floor)
@@ -266,7 +287,7 @@ def band_offsets(points, out, majors, minors, title=None):
     ax.set_yscale('log')
     ax.set_xlabel('offset between the two subbands across the beam (minor axes)')
     ax.set_ylabel('offset along the beam (major axes)')
-    handles = [plt.Line2D([], [], marker='o', ls='', color=UPPER, label='detected or marginal field'),
+    handles = [plt.Line2D([], [], marker='o', ls='', color=UPPER, label='field with a detection or candidate'),
                plt.Line2D([], [], marker='o', ls='', color=LOWER, mfc='none',
                           label=f'nothing detected: two unrelated noise peaks ({n_noise} fields)'),
                plt.Line2D([], [], color='#2ca02c', lw=1.3, label=f'match ellipse, {majors:g} majors by {minors:g} minors')]
@@ -283,19 +304,30 @@ NAME_SIDES = [(-5, 2, 'right'), (5, 2, 'left'), (0, 6, 'center'), (-5, 10, 'righ
               (5, -9, 'left'), (-5, -9, 'right'), (0, -14, 'center')]
 
 
-def place_names(ax, names, points, size=7):
+def place_names(ax, names, points, size=7, push=None):
     """Write each name beside its point, on the side where it covers the
     fewest points and earlier names. ``names`` = [(text, x, y)] and
-    ``points`` = [(x, y)] in data coordinates; call once the axes are final."""
+    ``points`` = [(x, y)] in data coordinates; call once the axes are final.
+    ``push`` = per name, points to move it further out, for a point with a
+    ring around it."""
     scale = ax.figure.dpi / 72.0
     marks = ax.transData.transform(np.array(points))
     boxes = []
-    for text, x, y in names:
+    for k, (text, x, y) in enumerate(names):
+        out = push[k] if push else 0
         px, py = ax.transData.transform((x, y))
         w = 0.62 * size * len(text) * scale
         h = 1.2 * size * scale
         best = None
         for dx, dy, anchor in NAME_SIDES:
+            if dx > 0:
+                dx += out
+            elif dx < 0:
+                dx -= out
+            elif dy > 0:
+                dy += out
+            else:
+                dy -= out
             x0 = px + dx * scale
             if anchor == 'right':
                 x0 -= w
@@ -333,7 +365,7 @@ def rms_check(points, out, title=None):
     for field, bands in by_field.items():
         named = False
         for sb, pred, rms, kind in bands:
-            if kind != 'none' or abs(rms / pred - 1) > 0.25:
+            if kind in FOUND or abs(rms / pred - 1) > 0.25:
                 named = True
         if named:
             ax.plot([band[1] * 1e6 for band in bands], [band[2] * 1e6 for band in bands], color=pale, lw=1.0, zorder=1)

@@ -361,9 +361,13 @@ short = {'skipped': '3 usable antennas, 4 needed'}
 twin = {'skipped': 'duplicate phase center of P1', 'duplicate_of': 'P1'}
 check(_cat.classify(short, short) == _cat.NO_DATA and _cat.classify(short, None) == _cat.NO_DATA,
       'classify: no data when every subband was skipped for want of antennas')
-check(_cat.classify(short, {'peak_snr': 3.0}) == 'none' and _cat.classify(short, {'peak_snr': 7.0}) == 'detected'
+check(_cat.classify(short, {'peak_snr': 3.0}) == 'none' and _cat.classify(short, {'peak_snr': 7.0}) == _cat.SINGLE
       and _cat.classify(twin, twin) == 'none',
       'classify: one imaged subband still classes the field; a duplicate phase center is not no data')
+check(_cat.classify(None, {'peak_snr': _cat.DETECT_SNR + 0.01}) == _cat.CANDIDATE
+      and _cat.classify(None, {'peak_snr': _cat.NOISE_CEILING_SNR + 0.01}) == _cat.SINGLE
+      and _cat.classify(None, {'peak_snr': _cat.DETECT_SNR - 0.01}) == 'none',
+      'classify: one band at the threshold is a candidate up to the noise ceiling and a detection above it')
 
 # --- association from catalog_fields.csv against a synthetic 4FGL table (CASA-free)
 from brightpipe import association as _assoc
@@ -371,7 +375,7 @@ from astropy.table import Table as _Table
 with tempfile.TemporaryDirectory() as tmp:
     run = os.path.join(tmp, 'BB435C')
     os.makedirs(os.path.join(run, 'catalog'))
-    rows = [{'field': 'P173P00', 'candidate_id': 'C001', 'is_primary': True, 'class': 'detected',
+    rows = [{'field': 'P173P00', 'candidate_id': 'C001', 'is_primary': True, 'class': _cat.SINGLE,
              'pc_ra': 205.5, 'pc_dec': 10.7, 'lower_peak': 3e-3, 'upper_peak': '', 'lower_peak_snr': 30.0,
              'upper_peak_snr': ''},
             {'field': 'P173P01', 'candidate_id': 'C002', 'is_primary': True, 'class': 'none',
@@ -389,8 +393,14 @@ with tempfile.TemporaryDirectory() as tmp:
     fermi = os.path.join(tmp, 'fermi.fits'); t.write(fermi)
     with contextlib.redirect_stdout(io.StringIO()) as said:
         out = _assoc.main([run, fermi])
-    check(len(out) == 1 and out[0]['field'] == 'P173P00' and out[0]['lr'] > 5 and out[0]['passes'],
-          'association scores only detected or marginal fields and keeps the LR form')
+    # 95% axes 0.08 x 0.065 deg: 15 per square degree expect 0.245 chance sources inside
+    lr_check, chance_check = _assoc.likelihood_ratio(0.0, 0.08, 0.065)
+    check(abs(chance_check - 15.0 * math.pi * 0.08 * 0.065) < 1e-9 and abs(lr_check * chance_check - 1.0) < 1e-9
+          and abs(_assoc.likelihood_ratio(2.0, 0.08, 0.065)[0] / lr_check - math.exp(-2.0)) < 1e-9,
+          'the likelihood ratio is exp(-n^2/2) over the chance sources expected in the 95% ellipse')
+    check(len(out) == 1 and out[0]['field'] == 'P173P00' and out[0]['inside95']
+          and abs(out[0]['lr'] - math.exp(-out[0]['n'] ** 2 / 2) / out[0]['expected_chance']) < 0.01,
+          'association scores only fields with a detection or candidate, by offset in position errors')
     check(os.path.exists(os.path.join(run, 'catalog', 'associations.csv')), 'associations.csv written')
     check('no key file' in said.getvalue() and not os.path.exists(os.path.join(run, 'plots', '12_fermi.png')),
           'without a key file the associations are still written and the phase centers are left unaccounted')
@@ -422,7 +432,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check(len(panels) == 1 and panels[0]['pointings'][0][0] == '1339+109' and len(centers) == 3
           and panels[0]['conf95'] == [0.08, 0.065, 30.0],
           'selection_panels puts every scheduled phase center under the Fermi source nearest its pointing')
-    check(centers['P173P00']['inside'] and centers['P173P00']['on_disk'] and centers['P173P00']['class'] == 'detected'
+    check(centers['P173P00']['inside'] and centers['P173P00']['on_disk'] and centers['P173P00']['class'] == _cat.SINGLE
           and centers['P173P01']['inside'] and centers['P173P01']['on_disk'] and centers['P173P01']['class'] == 'none'
           and not centers['P173P02']['inside'] and not centers['P173P02']['on_disk'] and centers['P173P02']['ellipse_dist'] > 1,
           'a center is inside or outside the 95% ellipse, and in the data when the field catalog has it')
@@ -445,6 +455,15 @@ with tempfile.TemporaryDirectory() as tmp:
           'the Fermi sheet and selection.csv are written with the associations')
     no_panel = _assoc.selection_panels(key_path, fields_csv, fermi)
     check(no_panel[0]['missed'] == [], 'without the selection table nothing is called missed')
+    from brightpipe.plots import sky as _sky
+    line, labels = _sky.panel_names(panels[0])
+    check(line == 'pointing P173 (1339+109)' and labels == {'P173P00': '00', 'P173P01': '01', 'P173P02': '02'},
+          'a panel with one pointing number puts it in the title and labels its centers by number')
+    two = {'pointings': [('A', 0, 0), ('B', 0, 0)],
+           'centers': [{'name': 'P001P00', 'pointing': 'A'}, {'name': 'P002P00', 'pointing': 'B'}]}
+    line, labels = _sky.panel_names(two)
+    check(line == 'pointings P001 (A), P002 (B)' and labels == {'P001P00': 'P001P00', 'P002P00': 'P002P00'},
+          'a panel with two pointing numbers keeps the full center names')
 
 
 # --- sky map: which calibrator a target takes its solutions from, and the projection
@@ -488,10 +507,11 @@ def _band(snr, east, north, freq):
 import numpy as np
 fitted = {'upper': [{'total': 6e-4, 'total_err': 1e-4, 'fit_peak': 6e-4}]}
 apart = _cat.field_row(_Ctx(), 'P1', {'lower': _band(8.0, 0.0, 0.0, 4.9e9), 'upper': _band(5.5, 300.0, 100.0, 7.6e9)}, fitted)
-check(apart['class'] == 'detected' and apart['bands_agree'] is False and abs(apart['upper_flux'] - 3e-4) < 1e-12
+check(apart['class'] == _cat.SINGLE and apart['bands_agree'] is False and abs(apart['upper_flux'] - _cat.LIMIT_SIGMA * 1e-4) < 1e-12
       and apart['upper_flux_err'] == -1.0 and apart['alpha_note'] == '<' and 'upper: peak elsewhere' in apart['note'],
       'field_row: a band whose peak lies elsewhere gives a limit, not the flux of an unrelated peak')
 near = _cat.field_row(_Ctx(), 'P1', {'lower': _band(8.0, 0.0, 0.0, 4.9e9), 'upper': _band(5.5, 1.0, 12.0, 7.6e9)}, fitted)
+check(near['class'] == _cat.DUAL, 'classify: the threshold in one band and the other band at the same position is dual-band')
 check(near['bands_agree'] is True and near['upper_flux'] == 6e-4 and near['sep_majors'] == 1.5,
       'field_row: a band a tooth along the beam keeps its fitted flux')
 

@@ -4,9 +4,13 @@ their fringe-fit solutions from, colored by flagged fraction, with the
 Galactic plane drawn in.
 """
 
+import re
+
 import numpy as np
 
+from ..classes import DUAL, SINGLE, CANDIDATE, FOUND
 from .. import schedule
+from .images import place_names
 from .style import mpl
 
 # rows: the Galactic x, y and z axes in ICRS
@@ -297,10 +301,67 @@ def center_style(center):
     return style
 
 
+# rings around a found center, per class: (diameter in points, line style)
+RINGS = {DUAL: [(15, '-'), (21, '-')], SINGLE: [(16, '-')], CANDIDATE: [(16, '--')]}
+RING_PUSH = {DUAL: 7, SINGLE: 4, CANDIDATE: 4}     # points a name moves out to clear the rings
+BESIDE_PUSH = 5                                    # and to clear the diamond
+TOUCH = 0.04           # centers closer than this fraction of a panel's width are drawn on each other
+LINE_IN = 0.14         # height of one title line, inches
+
+
+def class_rings(ax, x, y, kind):
+    """The rings of a found class around a point: two for a dual-band
+    detection, one for a single-band detection, one dashed for a candidate"""
+    drawn = []
+    for size, style in RINGS[kind]:
+        drawn.append(ax.scatter(x, y, s=size ** 2, facecolors='none', edgecolors=INK, linewidths=1.3,
+                                linestyles=[style], zorder=6))
+    return tuple(drawn)
+
+
+def pointing_number(name):
+    """'P211' from the field name 'P211P00'; '' for a field not named that way"""
+    m = re.match(r'(P\d+)P\d+$', name)
+    if m:
+        return m.group(1)
+    return ''
+
+
+def panel_names(panel):
+    """How a panel names its pointings and centers: (title line, {field: label}).
+    The title gives each pointing with the number its fields carry. Where every
+    center of the panel has the same number, a center is labeled by its own
+    number alone ('00' for P211P00); otherwise the centers keep their full names."""
+    parts = []
+    for pointing in panel['pointings']:
+        numbers = []
+        for center in panel['centers']:
+            number = pointing_number(center['name'])
+            if center['pointing'] == pointing[0] and number and number not in numbers:
+                numbers.append(number)
+        if numbers:
+            parts.append(f"{' '.join(numbers)} ({pointing[0]})")
+        else:
+            parts.append(pointing[0])
+    line = f"pointing{'s' if len(parts) > 1 else ''} {', '.join(parts)}"
+    shared = set()
+    for center in panel['centers']:
+        shared.add(pointing_number(center['name']))
+    labels = {}
+    for center in panel['centers']:
+        name = center['name']
+        if len(shared) == 1 and '' not in shared:
+            labels[name] = name[len(pointing_number(name)) + 1:]
+        else:
+            labels[name] = name
+    return line, labels
+
+
 def fermi_sheet(panels, out, circle_arcmin, with_selected=False, title=None):
     """One panel per Fermi source: its 95% ellipse, each pointing with the
-    circle its phase centers were taken from, and every scheduled center.
-    ``panels`` come from ``association.selection_panels``."""
+    circle its phase centers were taken from, and every scheduled center,
+    ringed by class where something was found. ``panels`` come from
+    ``association.selection_panels``."""
     if not panels:
         return None
     plt = mpl()
@@ -308,11 +369,17 @@ def fermi_sheet(panels, out, circle_arcmin, with_selected=False, title=None):
     from matplotlib.lines import Line2D
     ncol = min(5, len(panels))
     nrow = int(np.ceil(len(panels) / ncol))
-    legend_in = 1.9
-    fig, axes = plt.subplots(nrow, ncol, figsize=(3.3 * ncol, 3.7 * nrow + legend_in), squeeze=False)
+    legend_in = 2.3
+    # room above every panel for the class lines of the panel that has the most
+    class_lines = 0
+    for panel in panels:
+        class_lines = max(class_lines, sum(c['class'] in FOUND for c in panel['centers']))
+    height = (3.7 + LINE_IN * class_lines) * nrow + legend_in
+    fig, axes = plt.subplots(nrow, ncol, figsize=(3.3 * ncol, height), squeeze=False)
     for ax in axes.ravel():
         ax.set_axis_off()
-    count = {'inside': 0, 'outside': 0, 'far': 0, 'beside': 0}
+    count = {'inside': 0, 'outside': 0, 'far': 0, 'beside': 0, DUAL: 0, SINGLE: 0, CANDIDATE: 0}
+    to_name = []
     for ax, panel in zip(axes.ravel(), panels):
         ax.set_axis_on()
         ax.grid(False)
@@ -330,6 +397,8 @@ def fermi_sheet(panels, out, circle_arcmin, with_selected=False, title=None):
             ax.add_patch(Circle((east, north), circle_arcmin, fill=False, ec=AIM, lw=1.0, ls='--'))
             ax.plot(east, north, '+', color=AIM, ms=9, mew=1.2, zorder=1)
             reach = max(reach, abs(east) + circle_arcmin, abs(north) + circle_arcmin)
+        title_line, labels = panel_names(panel)
+        names, marks, pushes, found = [], [], [], []
         beside = [m['beside'] for m in panel['missed'] if m['beside']]
         count['beside'] += len(beside)
         for missed in panel['missed']:
@@ -338,26 +407,42 @@ def fermi_sheet(panels, out, circle_arcmin, with_selected=False, title=None):
             east, north = project(missed['ra'], missed['dec'], panel['ra'], panel['dec'])
             east, north = float(east) * 60, float(north) * 60
             ax.plot(east, north, 'x', color=MISSED, ms=8, mew=2.0, zorder=4)
+            marks.append((east, north))
             reach = max(reach, abs(east), abs(north))
             count['far'] += 1
         for center in panel['centers']:
             east, north = project(center['ra'], center['dec'], panel['ra'], panel['dec'])
             east, north = float(east) * 60, float(north) * 60
             ax.plot(east, north, ls='', zorder=5, **center_style(center))
+            push = 0
             if center['name'] in beside:
                 ax.plot(east, north, ls='', marker='D', ms=13, mec=MISSED, mfc='none', mew=1.6, zorder=6)
-            if center['class'] in ('detected', 'marginal'):
-                ax.plot(east, north, ls='', marker='o', ms=16, mec=INK, mfc='none', zorder=6,
-                        mew=1.4 if center['class'] == 'detected' else 0.7)
-            ax.annotate(center['name'], (east, north), xytext=(6, 5), textcoords='offset points',
-                        fontsize=6, color=INK, zorder=7)
+                push = BESIDE_PUSH
+            if center['class'] in FOUND:
+                class_rings(ax, east, north, center['class'])
+                push = RING_PUSH[center['class']]
+                found.append(f"{center['name']}: {center['class']}")
+                count[center['class']] += 1
+            names.append((labels[center['name']], east, north))
+            marks.append((east, north))
+            pushes.append(push)
             count['inside' if center['inside'] else 'outside'] += 1
+        # a center drawn on a ringed one is named as far out as that one
+        near = TOUCH * 2 * reach
+        for i in range(len(names)):
+            for j in range(len(names)):
+                apart = np.hypot(names[i][1] - names[j][1], names[i][2] - names[j][2])
+                if apart < near and pushes[j] > pushes[i]:
+                    pushes[i] = pushes[j]
+        to_name.append((ax, names, marks, pushes))
         reach *= 1.08
         ax.set_xlim(reach, -reach)        # east to the left
         ax.set_ylim(-reach, reach)
         ax.set_aspect('equal')
-        aims = ', '.join(p[0] for p in panel['pointings'])
-        ax.set_title(f"{panel['name']}\npointing{'s' if len(panel['pointings']) > 1 else ''} {aims}", fontsize=8)
+        ax.set_title(f"{panel['name']}\n{title_line}", fontsize=8, pad=6 + 10 * len(found))
+        if found:
+            ax.annotate('\n'.join(found), (0.5, 1.0), xycoords='axes fraction', xytext=(0, 4),
+                        textcoords='offset points', ha='center', va='bottom', fontsize=8, fontweight='bold')
         ax.tick_params(labelsize=6.5)
     handles = [
         Line2D([], [], color=INK, lw=1.3, label='Fermi 95% ellipse: the selection chose the VLASS sources inside it'),
@@ -367,23 +452,32 @@ def fermi_sheet(panels, out, circle_arcmin, with_selected=False, title=None):
                label=f"phase center inside its ellipse ({count['inside']})"),
         Line2D([], [], ls='', marker='s', ms=8, mec=OUTSIDE, mfc=OUTSIDE,
                label=f"phase center outside its ellipse, not part of the selection ({count['outside']})"),
-        Line2D([], [], ls='', marker='o', ms=8, mec='0.3', mfc='0.3', label='full: imaged'),
-        Line2D([], [], ls='', marker='o', ms=8, mec='0.3', mfc='0.3', mew=1.6, fillstyle='left',
-               markerfacecoloralt='white', label='half: in the data, no image'),
-        Line2D([], [], ls='', marker='o', ms=8, mec='0.3', mfc='white', mew=1.6,
-               label='hollow: in a correlator file that is not in the data'),
-        Line2D([], [], ls='', marker='o', ms=14, mec=INK, mfc='none', mew=1.4, label='detected, thin ring marginal'),
     ]
     if with_selected:
         handles.append(Line2D([], [], ls='', marker='x', ms=8, mec=MISSED, mew=2.0,
                               label=f"selected source with no phase center ({count['far']})"))
         handles.append(Line2D([], [], ls='', marker='D', ms=11, mec=MISSED, mfc='none', mew=1.6,
                               label=f"this center took the place of a selected source beside it ({count['beside']})"))
-    fig.legend(handles=handles, loc='lower center', ncol=2, frameon=False, fontsize=9)
+    handles.append(Line2D([], [], ls='', marker='o', ms=8, mec='0.3', mfc='0.3', label='full: imaged'))
+    handles.append(Line2D([], [], ls='', marker='o', ms=8, mec='0.3', mfc='0.3', mew=1.6, fillstyle='left',
+                          markerfacecoloralt='white', label='half: in the data, no image'))
+    handles.append(Line2D([], [], ls='', marker='o', ms=8, mec='0.3', mfc='white', mew=1.6,
+                          label='hollow: in a correlator file that is not in the data'))
+    texts = []
+    for handle in handles:
+        texts.append(handle.get_label())
+    for kind in FOUND:
+        handles.append(class_rings(axes[0, 0], [], [], kind))
+        texts.append(f'{kind} ({count[kind]})')
+    fig.legend(handles, texts, loc='lower center', ncol=2, frameon=False, fontsize=9, labelspacing=0.9)
     fig.suptitle((title or 'Scheduled phase centers and their Fermi ellipses')
-                 + '\narcmin from the Fermi position, east to the left', fontsize=11)
-    height = 3.7 * nrow + legend_in
-    fig.tight_layout(rect=(0, legend_in / height, 1, 1 - 0.25 / height), h_pad=2.6)
+                 + '\narcmin from the Fermi position, east to the left;'
+                 + ' a center is labeled by its number alone where the panel has one pointing', fontsize=11)
+    top = 0.25 + LINE_IN * class_lines
+    fig.tight_layout(rect=(0, legend_in / height, 1, 1 - top / height), h_pad=2.6 + class_lines)
+    fig.canvas.draw()                 # the panels take their final shape before the names are placed
+    for ax, names, marks, pushes in to_name:
+        place_names(ax, names, marks, size=6, push=pushes)
     fig.savefig(out, dpi=110)
     plt.close(fig)
     return out
