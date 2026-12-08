@@ -214,7 +214,7 @@ w = gff.search_windows()
 check(w['delaywindow'] == [-20.0, 20.0]
       and all(math.isclose(a, b, rel_tol=1e-9) for a, b in zip(w['ratewindow'], [-2e-11, 2e-11])),
       'search_windows: delay window in ns, rate window converted ps/s -> s/s')
-check(gff.GFF_INTERP == 'nearest', 'GFF is applied with nearest interpolation')
+check(gff.GFF_INTERP == 'linear', 'GFF is applied with linear interpolation')
 check([f.name for f in fields(Config) if f.name.startswith(('gff_', 'search_', 'core_', 'fallback_'))] == [],
       'no fringe-fit knobs in Config')
 
@@ -344,12 +344,26 @@ cell_between = lam / (2 * 3.0e6) * _img.MAS     # grid radius 3000 km: the 5000 
 check(abs(_img.offgrid_weight(b, w, lam, cell_between) - 0.5) < 1e-9, 'offgrid_weight counts the weight beyond the grid radius')
 with tempfile.TemporaryDirectory() as tmp:
     prefix = os.path.join(tmp, 'P1')
-    for ext in ('.fits', '_dirty.fits', '.png', '.ms'):
+    for ext in ('.fits', '_dirty.fits', '.png', '.fits.pybdsf.log', '.ms'):
         open(prefix + ext, 'w').close()
     sys.modules['casatasks'].rmtables = lambda paths: None
     _img.clear_products(prefix)
-    check(not os.path.exists(prefix + '.fits') and not os.path.exists(prefix + '.png') and os.path.exists(prefix + '.ms'),
-          'clear_products removes image products and leaves the split MS')
+    check(not os.path.exists(prefix + '.fits') and not os.path.exists(prefix + '.png')
+          and not os.path.exists(prefix + '.fits.pybdsf.log') and os.path.exists(prefix + '.ms'),
+          'clear_products removes image products and the PyBDSF log, and leaves the split MS')
+flagged = {'BR': 1.0, 'FD': 0.14, 'HN': 0.66, 'LA': 0.75, 'MK': 0.83, 'OV': 0.97}
+check(_img.antennas_with_data(flagged, _img.MIN_ANTENNA_DATA) == 3 and _img.antennas_with_data(flagged, 0.0) == 5,
+      'antennas_with_data: a quarter of the data unflagged counts, a sliver does not, an empty antenna never')
+check(_img.usable_antennas(flagged) == 3 and _img.usable_antennas(flagged) < _img.MIN_ANTENNAS,
+      'usable_antennas: three antennas with a quarter of their data are short of the four a split needs')
+from brightpipe.steps import catalog as _cat
+short = {'skipped': '3 usable antennas, 4 needed'}
+twin = {'skipped': 'duplicate phase centre of P1', 'duplicate_of': 'P1'}
+check(_cat.classify(short, short) == _cat.NO_DATA and _cat.classify(short, None) == _cat.NO_DATA,
+      'classify: no data when every subband was skipped for want of antennas')
+check(_cat.classify(short, {'peak_snr': 3.0}) == 'none' and _cat.classify(short, {'peak_snr': 7.0}) == 'detected'
+      and _cat.classify(twin, twin) == 'none',
+      'classify: one imaged subband still classes the field; a duplicate phase centre is not no data')
 
 # --- association from catalog_fields.csv against a synthetic 4FGL table (CASA-free)
 from brightpipe import association as _assoc
@@ -369,13 +383,116 @@ with tempfile.TemporaryDirectory() as tmp:
         w.writeheader()
         w.writerows(rows)
     t = _Table({'Source_Name': ['4FGL J1342.0+1043'], 'RAJ2000': [205.52], 'DEJ2000': [10.72],
-                'Conf_68_SemiMajor': [0.05], 'Conf_68_SemiMinor': [0.04], 'Conf_68_PosAng': [30.0]})
+                'Conf_68_SemiMajor': [0.05], 'Conf_68_SemiMinor': [0.04], 'Conf_68_PosAng': [30.0],
+                'Conf_95_SemiMajor': [0.08], 'Conf_95_SemiMinor': [0.065], 'Conf_95_PosAng': [30.0]})
     t['RAJ2000'].unit = 'deg'; t['DEJ2000'].unit = 'deg'
     fermi = os.path.join(tmp, 'fermi.fits'); t.write(fermi)
-    with contextlib.redirect_stdout(io.StringIO()):
+    with contextlib.redirect_stdout(io.StringIO()) as said:
         out = _assoc.main([run, fermi])
     check(len(out) == 1 and out[0]['field'] == 'P173P00' and out[0]['lr'] > 5 and out[0]['passes'],
           'association scores only detected or marginal fields and keeps the LR form')
     check(os.path.exists(os.path.join(run, 'catalog', 'associations.csv')), 'associations.csv written')
+    check('no key file' in said.getvalue() and not os.path.exists(os.path.join(run, 'plots', '12_fermi.png')),
+          'without a key file the associations are still written and the phase centres are left unaccounted')
+
+    # the phase centres against the ellipse: P173p00 on the pointing and in the data, p01 inside but in a
+    # file that is not there, p02 a source 4 arcmin off and outside the ellipse
+    os.makedirs(os.path.join(run, 'input'))
+    with open(os.path.join(run, 'input', 'bb435c_mpc.key'), 'w') as f:
+        f.write("expcode  = 'BB435C'\n"
+                "srccat /\n"
+                "source='1339+109'  RA=13:42:00.0000  DEC=+10:42:00.000  EQUINOX='J2000' // TAG\n"
+                "source='P173p00'   RA=13:42:00.0000  DEC=+10:42:00.000  EQUINOX='J2000' // V1Q J134200.00+104200.0\n"
+                "source='P173p01'   RA=13:42:06.0000  DEC=+10:43:30.000  EQUINOX='J2000' // V1Q J134206.00+104330.0\n"
+                "source='P173p02'   RA=13:42:00.0000  DEC=+10:38:00.000  EQUINOX='J2000' // V1Q J134200.00+103800.0\n"
+                "source='0000+000'  RA=00:00:00.0000  DEC=+00:00:00.000  EQUINOX='J2000' // CAL\n"
+                "endcat /\n"
+                "pcenters /\nname='1339+109_pcn' sources='P173p00','P173p01','P173p02' /\nendcent /\n"
+                "  source= 0000+000  dwell=   30.0  centers='' / ! scan 1 num_sta 8 object: primary target phase calibrator prior\n"
+                "  source= 1339+109  dwell=  210.0  centers='1339+109_pcn' / ! scan 2 num_sta 8 object: primary target\n")
+    # the selection's own sources: the three with a centre's position or near one, and two without a centre
+    chosen = _Table({'Vname': ['on P00', 'beside P01', 'far', 'outside'],
+                     'RA': [205.5, 205.525 + 8.0 / 3600, 205.5556, 206.0],
+                     'DEC': [10.7, 10.725, 10.7806, 10.7]})
+    chosen_path = os.path.join(tmp, 'chosen.fits'); chosen.write(chosen_path)
+    key_path = os.path.join(run, 'input', 'bb435c_mpc.key')
+    fields_csv = os.path.join(run, 'catalog', 'catalog_fields.csv')
+    panels = _assoc.selection_panels(key_path, fields_csv, fermi, chosen_path)
+    centres = {c['name']: c for c in panels[0]['centres']}
+    check(len(panels) == 1 and panels[0]['pointings'][0][0] == '1339+109' and len(centres) == 3
+          and panels[0]['conf95'] == [0.08, 0.065, 30.0],
+          'selection_panels puts every scheduled phase centre under the Fermi source nearest its pointing')
+    check(centres['P173P00']['inside'] and centres['P173P00']['on_disk'] and centres['P173P00']['class'] == 'detected'
+          and centres['P173P01']['inside'] and centres['P173P01']['on_disk'] and centres['P173P01']['class'] == 'none'
+          and not centres['P173P02']['inside'] and not centres['P173P02']['on_disk'] and centres['P173P02']['ellipse_dist'] > 1,
+          'a centre is inside or outside the 95% ellipse, and in the data when the field catalog has it')
+    missed = {m['vlass']: m for m in panels[0]['missed']}
+    check(sorted(missed) == ['beside P01', 'far'] and missed['beside P01']['beside'] == 'P173P01'
+          and missed['far']['beside'] == '' and missed['far']['off_axis_arcmin'] > _assoc.CIRCLE_ARCMIN,
+          'a selected source inside the ellipse with no centre is listed: beside a centre that took its place, or beyond the circle')
+    listed = _assoc.selection_rows(panels)
+    status = [r['status'] for r in listed]
+    check(status == ['inside the ellipse', 'inside the ellipse', 'outside the ellipse',
+                     'no phase centre: beside P173P01', 'no phase centre: beyond the circle'],
+          'selection_rows lists the scheduled centres and then the selected sources without one')
+    with contextlib.redirect_stdout(io.StringIO()) as said:
+        _assoc.main([run, fermi, '--selected', chosen_path])
+    check('3 scheduled phase centres on 1 Fermi sources: 2 inside their ellipse, 1 outside; 2 in the data; '
+          '2 selected sources have no phase centre' in said.getvalue(),
+          'the association run says how the phase centres stand')
+    check(os.path.exists(os.path.join(run, 'plots', '12_fermi.png'))
+          and os.path.exists(os.path.join(run, 'catalog', 'selection.csv')),
+          'the Fermi sheet and selection.csv are written with the associations')
+    no_panel = _assoc.selection_panels(key_path, fields_csv, fermi)
+    check(no_panel[0]['missed'] == [], 'without the selection table nothing is called missed')
+
+
+# --- sky map: which calibrator a target takes its solutions from, and the projection
+from brightpipe.plots import sky
+scans = {1: {'field': 'CALA'}, 2: {'field': 'T1'}, 3: {'field': 'CALA'}, 4: {'field': 'T2'}, 5: {'field': 'CALB'}}
+times = {1: (0, 60), 2: (70, 300), 3: (310, 370), 4: (380, 600), 5: (610, 670)}
+roles = {'CALA': 'phase_cal', 'CALB': 'amp_cal', 'T1': 'science', 'T2': 'science'}
+pairs = sky.nearest_calibrators(scans, times, roles)
+check(pairs == {'T1': ['CALA'], 'T2': ['CALA', 'CALB']},
+      'nearest_calibrators takes the calibrator scans nearest the start and the end of each target scan')
+x, y = sky.project([271.0, 270.0], [-25.0, -24.0], 270.0, -25.0)
+check(x[0] > 0.9 and abs(x[1]) < 1e-9 and abs(y[1] - 1.0) < 1e-3, 'project puts east at +x and north at +y, in degrees')
+ra, dec = sky.galactic_to_icrs(0.0, 0.0)
+check(abs(ra - 266.405) < 0.01 and abs(dec + 28.936) < 0.01, 'galactic_to_icrs puts the Galactic centre at 17h45.6m -28.94')
+from brightpipe import layout as _layout
+check(_layout.plot('tsys', 'apriorical') == os.path.join('plots', '05_tsys.png')
+      and _layout.plot('fermi', 'association') == os.path.join('plots', '12_fermi.png'),
+      'layout.plot numbers a plot by the step that first makes it')
+
+# --- the two bands at the same position: a beam-shaped ellipse, and a limit when they disagree
+low = {'beam': [2.0, 8.0, 0.0], 'peak_offset_mas': [0.0, 0.0]}            # major axis north-south
+def _up(east, north):
+    return {'beam': [1.0, 4.0, 0.0], 'peak_offset_mas': [east, north]}
+check(_cat.band_offset(low, _up(5.0, 20.0)) == (2.5, 2.5), 'band_offset: majors along and minors across the larger beam')
+check(_cat.same_position(low, _up(0.0, 20.0)) and _cat.same_position(low, _up(5.0, 0.0)),
+      'same_position: 2.5 majors along the beam or 2.5 minors across it is inside the ellipse')
+check(not _cat.same_position(low, _up(20.0, 0.0)) and not _cat.same_position(low, _up(5.0, 20.0)),
+      'same_position: 20 mas across the beam passed a circle of three majors and fails the ellipse')
+east_west = {'beam': [2.0, 8.0, 90.0], 'peak_offset_mas': [0.0, 0.0]}
+check(_cat.same_position(east_west, _up(20.0, 0.0)), 'same_position follows the position angle of the beam')
+
+class _Ctx:
+    session_code = 'BB435X'
+    session_id = 'BB435X'
+    def field_info(self, name):
+        return {}
+def _band(snr, east, north, freq):
+    return {'peak_snr': snr, 'rms': 1e-4, 'peak': snr * 1e-4, 'beam': [2.0, 8.0, 0.0], 'n_ant': 6,
+            'peak_offset_mas': [east, north], 'offset_mas': float(np.hypot(east, north)), 'freq': freq,
+            'ra': 270.0, 'dec': -25.0, 'flux_model': snr * 1e-4}
+import numpy as np
+fitted = {'upper': [{'total': 6e-4, 'total_err': 1e-4, 'fit_peak': 6e-4}]}
+apart = _cat.field_row(_Ctx(), 'P1', {'lower': _band(8.0, 0.0, 0.0, 4.9e9), 'upper': _band(5.5, 300.0, 100.0, 7.6e9)}, fitted)
+check(apart['class'] == 'detected' and apart['bands_agree'] is False and abs(apart['upper_flux'] - 3e-4) < 1e-12
+      and apart['upper_flux_err'] == -1.0 and apart['alpha_note'] == '<' and 'upper: peak elsewhere' in apart['note'],
+      'field_row: a band whose peak lies elsewhere gives a limit, not the flux of an unrelated peak')
+near = _cat.field_row(_Ctx(), 'P1', {'lower': _band(8.0, 0.0, 0.0, 4.9e9), 'upper': _band(5.5, 1.0, 12.0, 7.6e9)}, fitted)
+check(near['bands_agree'] is True and near['upper_flux'] == 6e-4 and near['sep_majors'] == 1.5,
+      'field_row: a band a tooth along the beam keeps its fitted flux')
 
 print('\nALL CHECKS PASSED')

@@ -1,5 +1,5 @@
 """Plots of the images: the per-split quicklook and the catalog step's
-detections sheet, rms check and peak histograms."""
+detections sheet, band offsets, peak positions, rms check and peak histograms."""
 
 import numpy as np
 
@@ -106,60 +106,245 @@ def image_quicklook(image, psf, cell_mas, peak_xy, out, beam=None, uv=None, titl
     return out
 
 
-def detections_sheet(panels, out, title=None, box_px=96):
-    """A grid of cutouts around the peak of each detected or marginal split,
-    read from the cutout FITS, with the beam drawn in the corner;
-    ``panels`` = [{'fits', 'cell', 'peak', 'beam', 'label'}]"""
-    if not panels:
+PANEL_IN = 2.5            # side of a detections-sheet panel, inches
+FIELDS_PER_ROW = 2        # fields side by side on the detections sheet
+
+
+def detections_sheet(rows, out, title=None, match=None):
+    """One block per detected or marginal field and one panel per subband,
+    the panels of a block centred on the same sky position at the same scale,
+    so the peaks of the subbands can be compared. ``rows`` = [{'field', 'of'
+    (the subband whose peak is the centre), 'centre' (mas east, north of the
+    phase centre), 'half' (mas), 'tolerance' (the match ellipse: semi-axes
+    along and across the beam in mas, and its PA), 'verdict' (the line under
+    the field name), 'bands': [{'label', 'fits', 'cell', 'origin' (pixel of
+    the phase centre in the FITS), 'peak' (mas east, north of the phase
+    centre), 'beam'}]}]. A band without a FITS gets a grey panel; each
+    band's own peak is ringed, and a ring inside the ellipse is the same
+    position. ``match`` names the ellipse in the legend. Every panel is
+    placed in inches, so the sheet grows with the fields and never stretches."""
+    if not rows:
         return None
     plt = mpl()
     from astropy.io import fits as pyfits
-    ncol = min(4, len(panels))
-    nrow = int(np.ceil(len(panels) / ncol))
-    fig, axes = plt.subplots(nrow, ncol, figsize=(3.6 * ncol, 3.6 * nrow), squeeze=False)
-    for ax in axes.ravel():
-        ax.set_axis_off()
-    for ax, p in zip(axes.ravel(), panels):
-        data = np.squeeze(pyfits.getdata(p['fits']))
-        x, y = p['peak']
-        h = box_px // 2
-        x0, x1 = max(x - h, 0), min(x + h, data.shape[1])
-        y0, y1 = max(y - h, 0), min(y + h, data.shape[0])
-        cut = data[y0:y1, x0:x1] * 1e3
-        ax.set_axis_on()
-        ax.grid(False)
-        extent = [(x - x0) * p['cell'], (x - x1) * p['cell'], (y0 - y) * p['cell'], (y1 - y) * p['cell']]
-        ax.imshow(cut, origin='lower', cmap='inferno', extent=extent)
-        if p.get('beam'):
-            corner = (extent[0] - 0.16 * (extent[0] - extent[1]), extent[2] + 0.16 * (extent[3] - extent[2]))
-            ax.add_patch(beam_patch(p['beam'], corner, 'white'))
-        ax.set_title(p['label'], fontsize=8)
-        ax.set_xlabel('mas east of the peak', fontsize=7)
-        ax.tick_params(labelsize=7)
-    fig.suptitle(title or 'Detections', fontsize=10)
-    fig.tight_layout()
+    from matplotlib.patches import Ellipse
+    from matplotlib.lines import Line2D
+    green = '#7CFC00'
+    ncol = max(len(row['bands']) for row in rows)
+    per_row = min(FIELDS_PER_ROW, len(rows))
+    nrow = int(np.ceil(len(rows) / per_row))
+    inner, outer = 0.55, 1.0                        # between the panels of a field, and between fields
+    left, right, top, bottom = 0.7, 0.3, 0.75, 0.7
+    above, below = 0.95, 0.5                        # over a panel: field, verdict, band title; under it: the axis
+    block = ncol * PANEL_IN + (ncol - 1) * inner
+    width = left + per_row * block + (per_row - 1) * outer + right
+    pitch = above + PANEL_IN + below
+    height = top + nrow * pitch + bottom
+    fig = plt.figure(figsize=(width, height))
+    for i, row in enumerate(rows):
+        half = row['half']
+        east0, north0 = row['centre']
+        x0 = left + (i % per_row) * (block + outer)
+        y0 = height - top - (i // per_row) * pitch - above - PANEL_IN
+        fig.text(x0 / width, (y0 + PANEL_IN + 0.72) / height, row['field'], fontsize=9.5, fontweight='bold', va='bottom')
+        fig.text(x0 / width, (y0 + PANEL_IN + 0.52) / height, row.get('verdict') or '', fontsize=7.5, va='bottom')
+        for j, band in enumerate(row['bands']):
+            ax = fig.add_axes([(x0 + j * (PANEL_IN + inner)) / width, y0 / height, PANEL_IN / width, PANEL_IN / height])
+            ax.grid(False)
+            ax.set_title(band['label'], fontsize=7.5)
+            ax.set_xlim(half, -half)
+            ax.set_ylim(-half, half)
+            ax.set_xlabel(f'mas east of the {row["of"]} peak', fontsize=7, labelpad=2)
+            if j == 0:
+                ax.set_ylabel('mas north', fontsize=7, labelpad=1)
+            ax.tick_params(labelsize=7)
+            ax.set_facecolor('0.9')
+            cut = None
+            if band.get('fits'):
+                data = np.squeeze(pyfits.getdata(band['fits']))
+                cell = band['cell']
+                xc = band['origin'][0] - east0 / cell          # the common centre in this band's pixels
+                yc = band['origin'][1] + north0 / cell
+                h = int(np.ceil(half / cell))
+                x_lo, x_hi = max(int(round(xc)) - h, 0), min(int(round(xc)) + h + 1, data.shape[1])
+                y_lo, y_hi = max(int(round(yc)) - h, 0), min(int(round(yc)) + h + 1, data.shape[0])
+                if x_hi > x_lo and y_hi > y_lo:    # else this band's cutout does not reach the common centre
+                    cut = data[y_lo:y_hi, x_lo:x_hi] * 1e3
+            if cut is None:
+                ax.text(0, 0, 'no image', ha='center', va='center', fontsize=8, color='0.45')
+                continue
+            extent = [(xc - x_lo + 0.5) * cell, (xc - x_hi + 0.5) * cell, (y_lo - yc - 0.5) * cell, (y_hi - yc - 0.5) * cell]
+            ax.imshow(cut, origin='lower', cmap='inferno', extent=extent)
+            ax.set_xlim(half, -half)
+            ax.set_ylim(-half, half)
+            if band.get('peak'):
+                ax.plot(band['peak'][0] - east0, band['peak'][1] - north0, 'o', mfc='none', mec='cyan', ms=16, mew=0.9)
+            if row.get('tolerance'):
+                along, across, pa = row['tolerance']
+                ax.add_patch(Ellipse((0, 0), width=2 * along, height=2 * across, angle=90 - pa,
+                                     fill=False, ec=green, lw=1.2))
+            if band.get('beam'):
+                ax.add_patch(beam_patch(band['beam'], (0.78 * half, -0.78 * half), 'white'))
+    handles = [Line2D([], [], marker='o', ls='', mfc='none', mec='c', ms=9, label="each band's own peak"),
+               Line2D([], [], color='0.3', lw=1.0, label='beam, lower left')]
+    if match:
+        handles.insert(0, Line2D([], [], color=green, lw=1.2, label=match))
+    fig.legend(handles=handles, loc='lower center', bbox_to_anchor=(0.5, 0.12 / height), ncol=3, frameon=False, fontsize=7.5)
+    fig.suptitle(title or 'Detections', fontsize=10, y=1 - 0.28 / height)
     fig.savefig(out, dpi=120)
     plt.close(fig)
     return out
 
 
-def rms_check(points, out, title=None):
-    """Dirty-image rms against the rms predicted from the visibilities, one
-    point per science split; ``points`` = [(field, subband, predicted, measured, class)]"""
+def peak_positions(points, out, title=None):
+    """Where the brightest pixel of every science image falls in its search
+    box: noise peaks land anywhere, so a crowd at the centre or along an edge
+    is an artefact. ``points`` = [(field, subband, east mas, north mas, snr,
+    class, box half-width arcsec)]; fields with a detection are filled and named."""
     if not points:
         return None
     plt = mpl()
     colors = {'lower': LOWER, 'upper': UPPER}
-    fig, ax = plt.subplots(figsize=(6, 5.6))
-    for field, sb, pred, rms, kind in points:
+    fig, ax = plt.subplots(figsize=(6.4, 6.4))
+    boxes = sorted(set(round(p[6], 2) for p in points))
+    for box in (boxes[0], boxes[-1]):
+        ax.plot([box, -box, -box, box, box], [-box, -box, box, box, -box], color='#1a1a1a', lw=0.8, ls='--', alpha=0.6)
+    named = {}        # one label per detected field, with the SNR of each subband
+    for field, sb, east, north, snr, kind, box in points:
         color = colors.get(sb, '#444444')
-        ax.plot(pred * 1e6, rms * 1e6, 'o', ms=4, color=color, mfc=color if kind != 'none' else 'none')
-        if abs(rms / pred - 1) > 0.25:
-            ax.annotate(f'{field} {sb}', (pred * 1e6, rms * 1e6), xytext=(4, 2),
-                        textcoords='offset points', fontsize=7)
+        found = kind in ('detected', 'marginal')
+        ax.plot(east / 1e3, north / 1e3, 'o', ms=3 + 0.8 * max(snr - 3, 0), color=color,
+                mfc=color if found else 'none', mew=1.0)
+        if found:
+            named.setdefault(field, []).append((east / 1e3, north / 1e3, snr))
+    for field, spots in named.items():
+        snrs = ', '.join(f'{s[2]:.1f}' for s in spots)
+        ax.annotate(f'{field}: {snrs} sigma', (spots[0][0], spots[0][1]), xytext=(8, 4),
+                    textcoords='offset points', fontsize=7)
+    ax.plot(0, 0, '+', color='#1a1a1a', ms=10, mew=0.8)
+    edge = boxes[-1] * 1.08
+    ax.set_xlim(edge, -edge)
+    ax.set_ylim(-edge, edge)
+    ax.set_aspect('equal')
+    ax.set_xlabel('arcsec east of the phase centre')
+    ax.set_ylabel('arcsec north')
+    handles = [plt.Line2D([], [], marker='o', ls='', color=LOWER, mfc='none', label='lower'),
+               plt.Line2D([], [], marker='o', ls='', color=UPPER, mfc='none', label='upper'),
+               plt.Line2D([], [], marker='o', ls='', color='#444444', label='field detected or marginal'),
+               plt.Line2D([], [], color='#1a1a1a', lw=0.8, ls='--', alpha=0.6,
+                          label=f'search box, {boxes[0]:g}" to {boxes[-1]:g}" half-width')]
+    ax.legend(handles=handles, frameon=False, fontsize=7, loc='upper center', bbox_to_anchor=(0.5, -0.1), ncol=2)
+    ax.set_title(title or 'Peak positions', fontsize=9)
+    fig.tight_layout()
+    fig.savefig(out, dpi=150)
+    plt.close(fig)
+    return out
+
+
+def band_offsets(points, out, majors, minors, title=None):
+    """Every field with two imaged subbands by how far apart they put their
+    brightest pixel, along and across the beam: a real source sits inside the
+    match ellipse, two unrelated noise peaks far outside. ``points`` =
+    [(field, class, majors along, minors across)]"""
+    if not points:
+        return None
+    plt = mpl()
+    floor = 0.03          # log axes: an exact agreement is drawn here
+    fig, ax = plt.subplots(figsize=(6.6, 5.8))
+    n_noise = 0
+    for field, kind, along, across in points:
+        found = kind in ('detected', 'marginal')
+        if not found:
+            n_noise += 1
+        x, y = max(across, floor), max(along, floor)
+        ax.plot(x, y, 'o', ms=7 if found else 4.5, color=UPPER if found else LOWER, mfc=UPPER if found else 'none')
+        if found:
+            ax.annotate(field, (x, y), xytext=(6, 4), textcoords='offset points', fontsize=7)
+    t = np.linspace(0, np.pi / 2, 200)
+    ax.plot(np.maximum(minors * np.sin(t), floor), np.maximum(majors * np.cos(t), floor), color='#2ca02c', lw=1.3)
+    ax.set_xscale('log')
+    ax.set_yscale('log')
+    ax.set_xlabel('offset between the two subbands across the beam (minor axes)')
+    ax.set_ylabel('offset along the beam (major axes)')
+    handles = [plt.Line2D([], [], marker='o', ls='', color=UPPER, label='detected or marginal field'),
+               plt.Line2D([], [], marker='o', ls='', color=LOWER, mfc='none',
+                          label=f'nothing detected: two unrelated noise peaks ({n_noise} fields)'),
+               plt.Line2D([], [], color='#2ca02c', lw=1.3, label=f'match ellipse, {majors:g} majors by {minors:g} minors')]
+    ax.legend(handles=handles, frameon=False, fontsize=7.5, loc='lower right')
+    ax.set_title(title or 'Band offsets', fontsize=9)
+    fig.tight_layout()
+    fig.savefig(out, dpi=140)
+    plt.close(fig)
+    return out
+
+
+# where a name may sit against its point: offset in points, and the text's anchor
+NAME_SIDES = [(-5, 2, 'right'), (5, 2, 'left'), (0, 6, 'center'), (-5, 10, 'right'), (5, 10, 'left'),
+              (5, -9, 'left'), (-5, -9, 'right'), (0, -14, 'center')]
+
+
+def place_names(ax, names, points, size=7):
+    """Write each name beside its point, on the side where it covers the
+    fewest points and earlier names. ``names`` = [(text, x, y)] and
+    ``points`` = [(x, y)] in data coordinates; call once the axes are final."""
+    scale = ax.figure.dpi / 72.0
+    marks = ax.transData.transform(np.array(points))
+    boxes = []
+    for text, x, y in names:
+        px, py = ax.transData.transform((x, y))
+        w = 0.62 * size * len(text) * scale
+        h = 1.2 * size * scale
+        best = None
+        for dx, dy, anchor in NAME_SIDES:
+            x0 = px + dx * scale
+            if anchor == 'right':
+                x0 -= w
+            if anchor == 'center':
+                x0 -= w / 2
+            y0 = py + dy * scale
+            hits = 0
+            for mx, my in marks:
+                if x0 - 3 <= mx <= x0 + w + 3 and y0 - 3 <= my <= y0 + h + 3:
+                    hits += 1
+            for bx, by, bw, bh in boxes:
+                if x0 < bx + bw and bx < x0 + w and y0 < by + bh and by < y0 + h:
+                    hits += 3
+            if best is None or hits < best[0]:
+                best = (hits, dx, dy, anchor, x0, y0)
+        ax.annotate(text, (x, y), xytext=(best[1], best[2]), textcoords='offset points', fontsize=size, ha=best[3])
+        boxes.append((best[4], best[5], w, h))
+
+
+def rms_check(points, out, title=None):
+    """Dirty-image rms against the rms predicted from the visibilities, one
+    point per science split; ``points`` = [(field, subband, predicted, measured, class)].
+    A detected field, or one with a band a quarter off the prediction, is
+    named once and its subbands are joined by a pale line."""
+    if not points:
+        return None
+    plt = mpl()
+    colors = {'lower': LOWER, 'upper': UPPER}
+    pale = '0.75'
+    fig, ax = plt.subplots(figsize=(6, 5.6))
+    by_field = {}
+    names = []
+    for field, sb, pred, rms, kind in points:
+        by_field.setdefault(field, []).append((sb, pred, rms, kind))
+    for field, bands in by_field.items():
+        named = False
+        for sb, pred, rms, kind in bands:
+            if kind != 'none' or abs(rms / pred - 1) > 0.25:
+                named = True
+        if named:
+            ax.plot([band[1] * 1e6 for band in bands], [band[2] * 1e6 for band in bands], color=pale, lw=1.0, zorder=1)
+            far = max(bands, key=lambda band: abs(np.log(band[2] / band[1])))     # the band furthest off the line
+            names.append((field, far[1] * 1e6, far[2] * 1e6))
+        for sb, pred, rms, kind in bands:
+            color = colors.get(sb, '#444444')
+            ax.plot(pred * 1e6, rms * 1e6, 'o', ms=4, color=color, mfc=color if kind != 'none' else 'white', zorder=2)
     lo = min(min(p[2], p[3]) for p in points) * 1e6 * 0.8
     hi = max(max(p[2], p[3]) for p in points) * 1e6 * 1.25
-    ax.plot([lo, hi], [lo, hi], color='#1a1a1a', lw=0.8, alpha=0.6)
+    ax.plot([lo, hi], [lo, hi], color='#1a1a1a', lw=0.8, alpha=0.6, zorder=0)
     ax.set_xscale('log')
     ax.set_yscale('log')
     ax.set_xlim(lo, hi)
@@ -168,10 +353,12 @@ def rms_check(points, out, title=None):
     ax.set_ylabel('dirty-image robust rms (uJy)')
     handles = [plt.Line2D([], [], marker='o', ls='', color=LOWER, label='lower'),
                plt.Line2D([], [], marker='o', ls='', color=UPPER, label='upper'),
-               plt.Line2D([], [], marker='o', ls='', color='#444444', mfc='none', label='nothing detected')]
+               plt.Line2D([], [], marker='o', ls='', color='#444444', mfc='none', label='nothing detected'),
+               plt.Line2D([], [], color=pale, lw=1.0, label='the two subbands of a named field')]
     ax.legend(handles=handles, frameon=False, fontsize=8)
     ax.set_title(title or 'rms check', fontsize=9)
     fig.tight_layout()
+    place_names(ax, names, [(p[2] * 1e6, p[3] * 1e6) for p in points])
     fig.savefig(out, dpi=150)
     plt.close(fig)
     return out

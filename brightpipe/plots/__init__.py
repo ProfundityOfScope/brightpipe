@@ -1,5 +1,7 @@
 """
-Diagnostic plots for a session, one PNG each under plots/.
+Diagnostic plots for a session, one PNG each under plots/, named
+<nn>_<plot>.png after the step that first makes it (a later step that
+remakes a plot writes over it).
 
 Each function takes paths and writes one figure; ``make_all(ctx)`` makes
 whatever the current state allows, so it can be called from the CASA shell
@@ -11,7 +13,7 @@ on a half-finished run:
 
 or ``python -m brightpipe.plots /path/to/session [plot names]``. Table reads
 only; the only writes are the PNGs. The families live in ``calibration``,
-``visibilities`` and ``images``; ``style`` holds the shared look.
+``visibilities``, ``images`` and ``sky``; ``style`` holds the shared look.
 """
 
 import os
@@ -20,7 +22,8 @@ from .. import layout, ms
 from .calibration import (flag_waterfall, flag_occupancy, tsys_plot, accor_plot, bandpass_plot,
                           sbd_plot, fringe_plot, fringe_matrix, flags_by_scan)
 from .visibilities import calibrator_vis, amp_vs_uvdist, field_antenna_matrix, weights_vs_time
-from .images import image_quicklook, detections_sheet, rms_check, snr_hist
+from .images import image_quicklook, detections_sheet, band_offsets, peak_positions, rms_check, snr_hist
+from .sky import sky_map, nearest_calibrators, fermi_sheet
 
 PLOT_DIR = layout.PLOTS
 
@@ -54,7 +57,7 @@ def make_all(ctx, which=None, flag_stage=None, flag_before='apriori'):
     the list of files written. Safe on a half-finished run. ``flag_stage``
     is the flag-report stage the by-scan plot shows against ``flag_before``
     (default: the last stage with per-scan data)."""
-    from ..steps import calibratorsearch, globalfringefit   # here: the steps import this package
+    from ..steps import calibratorsearch, globalfringefit, imaging   # here: the steps import this package
     os.makedirs(ctx.path(PLOT_DIR), exist_ok=True)
     cfg = ctx.config
     made = []
@@ -66,41 +69,41 @@ def make_all(ctx, which=None, flag_stage=None, flag_before='apriori'):
     sid = ctx.session_code or ctx.session_id or ''
     t0 = (ctx.observation or {}).get('start_s')
     if want('flags_by_stage') and os.path.exists(rep):
-        made.append(flag_waterfall(rep, ctx.path(PLOT_DIR, 'flags_by_stage.png'), subbands=cfg.subbands,
+        made.append(flag_waterfall(rep, ctx.path(layout.plot('flags_by_stage', 'flagging')), subbands=cfg.subbands,
                                    title=f'{sid}: flagged fraction by stage, antenna and subband'))
     have_ms = ctx.session_ms and os.path.exists(ctx.ms)
     if want('flags_vs_time') and have_ms:
-        made.append(flag_occupancy(ctx.ms, ctx.path(PLOT_DIR, 'flags_vs_time.png'), subbands=cfg.subbands, t0=t0,
+        made.append(flag_occupancy(ctx.ms, ctx.path(layout.plot('flags_vs_time', 'flagging')), subbands=cfg.subbands, t0=t0,
                                    title=f'{sid}: flagged fraction per 30 s bin by antenna and subband'
                                          + (f' after {flag_stage}' if flag_stage else '')
                                          + ' (vertical lines: scan starts)'))
     tables = {c.name: ctx.path(c.table) for c in ctx.caltables}
     if want('tsys') and 'tsys' in tables and os.path.exists(tables['tsys']):
-        made.append(tsys_plot(tables['tsys'], ctx.path(PLOT_DIR, 'tsys.png'), t0=t0,
+        made.append(tsys_plot(tables['tsys'], ctx.path(layout.plot('tsys', 'apriorical')), t0=t0,
                               title=f'{sid}: Tsys solutions; grey x = flagged'))
     if want('accor') and 'accor' in tables and os.path.exists(tables['accor']):
-        made.append(accor_plot(tables['accor'], ctx.path(PLOT_DIR, 'accor.png'), t0=t0,
+        made.append(accor_plot(tables['accor'], ctx.path(layout.plot('accor', 'apriorical')), t0=t0,
                                title=f'{sid}: autocorrelation normalisation; grey x = flagged'))
     if want('sbd') and 'sbd' in tables and os.path.exists(tables['sbd']):
-        made.append(sbd_plot(tables['sbd'], ctx.path(PLOT_DIR, 'sbd.png'), minsnr=calibratorsearch.MINSNR,
+        made.append(sbd_plot(tables['sbd'], ctx.path(layout.plot('sbd', 'calibratorsearch')), minsnr=calibratorsearch.MINSNR,
                              title=f'{sid}: instrumental delay (scan {ctx.sbd_scan}, refant {ctx.refant})'))
     if want('bps') and 'bps' in tables and os.path.exists(tables['bps']):
         title = f'{sid}: bandpass'
         if ctx.bandpass:
             scans = ','.join(str(s) for s in ctx.bandpass['scans'])
             title += f" from scans {scans} on {', '.join(ctx.bandpass['fields'])}"
-        made.append(bandpass_plot(tables['bps'], ctx.path(PLOT_DIR, 'bps.png'),
+        made.append(bandpass_plot(tables['bps'], ctx.path(layout.plot('bps', 'bandpass')),
                                   edges=ctx.edges_flagged, title=title))
-    scans = ms.scan_info(ctx.ms) if have_ms and (want('gff_matrix') or want('flags_by_scan')) else None
+    scans = ms.scan_info(ctx.ms) if have_ms and (want('gff_matrix') or want('flags_by_scan') or want('sky_map')) else None
     if want('gff') and 'gff' in tables and os.path.exists(tables['gff']):
-        made.append(fringe_plot(tables['gff'], ctx.path(PLOT_DIR, 'gff.png'), minsnr=globalfringefit.MINSNR, t0=t0,
+        made.append(fringe_plot(tables['gff'], ctx.path(layout.plot('gff', 'globalfringefit')), minsnr=globalfringefit.MINSNR, t0=t0,
                                 title=f'{sid}: fringe-fit solutions relative to {ctx.refant}; grey x = no solution'))
     if want('gff_matrix') and 'gff' in tables and os.path.exists(tables['gff']):
-        made.append(fringe_matrix(tables['gff'], ctx.path(PLOT_DIR, 'gff_matrix.png'), scans=scans,
+        made.append(fringe_matrix(tables['gff'], ctx.path(layout.plot('gff_matrix', 'globalfringefit')), scans=scans,
                                   title=f'{sid}: fringe-fit solutions per antenna and scan (spws solved)'))
     if want('flags_by_scan') and os.path.exists(rep) and scans:
         roles = {s: 'science' if ctx.is_science(v['field']) else 'calibrator' for s, v in scans.items()}
-        f = flags_by_scan(rep, ctx.path(PLOT_DIR, 'flags_by_scan.png'), after=flag_stage,
+        f = flags_by_scan(rep, ctx.path(layout.plot('flags_by_scan', 'globalfringefit')), after=flag_stage,
                           before=flag_before, scans=scans, roles=roles,
                           title=f'{sid}: flagged fraction by scan')
         if f:
@@ -119,7 +122,7 @@ def make_all(ctx, which=None, flag_stage=None, flag_before='apriori'):
                     if split_path(field, sb):
                         paths[sb] = split_path(field, sb)
                 if paths:
-                    made.append(calibrator_vis(paths, ctx.path(PLOT_DIR, f'vis_{field}.png'), t0=t0,
+                    made.append(calibrator_vis(paths, ctx.path(layout.plot(f'vis_{field}', 'applysplit')),
                                                title=f'{sid} {field}: corrected visibilities, vector-averaged over channels'))
         if want('amp_uvdist'):
             splits = []
@@ -131,13 +134,34 @@ def make_all(ctx, which=None, flag_stage=None, flag_before='apriori'):
                     if split_path(field, sb) and e['flagged'] < 1:
                         splits.append((field, sb, split_path(field, sb)))
             if splits:
-                made.append(amp_vs_uvdist(splits, ctx.path(PLOT_DIR, 'amp_uvdist.png'),
+                made.append(amp_vs_uvdist(splits, ctx.path(layout.plot('amp_uvdist', 'applysplit')),
                                           title=f'{sid}: amplitude calibrators, vector-averaged amplitude per baseline and scan'))
         if want('field_matrix'):
-            made.append(field_antenna_matrix(sources, ctx.path(PLOT_DIR, 'field_matrix.png'),
+            made.append(field_antenna_matrix(sources, ctx.path(layout.plot('field_matrix', 'applysplit')),
                                              title=f'{sid}: flagged fraction per field and antenna after calibration (orange: calibrators)'))
+        if want('sky_map') and scans:
+            roles = {}
+            for v in scans.values():
+                roles[v['field']] = ctx.role(v['field'])
+            pairs = nearest_calibrators(scans, ms.scan_times(ctx.ms), roles)
+            fields = []
+            for name in sorted(sources):
+                entries = [e for e in sources[name].values() if not e.get('duplicate_of')]
+                if not entries:
+                    continue
+                dropped = 0
+                for e in entries:
+                    if imaging.usable_antennas(e['ant_flagged']) < imaging.MIN_ANTENNAS:
+                        dropped += 1
+                fields.append({'name': name, 'role': ctx.role(name), 'ra': entries[0]['ra'], 'dec': entries[0]['dec'],
+                               'flagged': sum(e['flagged'] for e in entries) / len(entries),
+                               'dropped': dropped, 'n_sub': len(entries)})
+            f = sky_map(fields, pairs, ctx.path(layout.plot('sky_map', 'applysplit')),
+                        title=f'{sid}: science targets and the calibrators nearest them in time')
+            if f:
+                made.append(f)
     if want('weights') and have_ms:
-        made.append(weights_vs_time(ctx.ms, ctx.path(PLOT_DIR, 'weights.png'), subbands=cfg.subbands, t0=t0,
+        made.append(weights_vs_time(ctx.ms, ctx.path(layout.plot('weights', 'applysplit')), subbands=cfg.subbands, t0=t0,
                                     title=f'{sid}: visibility weights per antenna and scan after applycal'))
     for m in made:
         print(f'[plots] {os.path.relpath(m, ctx.workdir)}')
@@ -145,4 +169,4 @@ def make_all(ctx, which=None, flag_stage=None, flag_before='apriori'):
 
 
 ALL_PLOTS = ('flags_by_stage', 'flags_vs_time', 'tsys', 'accor', 'sbd', 'gff', 'gff_matrix', 'flags_by_scan', 'bps',
-             'vis_cal', 'amp_uvdist', 'field_matrix', 'weights')
+             'vis_cal', 'amp_uvdist', 'field_matrix', 'weights', 'sky_map')

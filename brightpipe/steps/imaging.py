@@ -23,10 +23,15 @@ TRIAL_IMSIZE = 256
 BOX_ARCSEC = (1.0, 1.5)         # search-box half-width at BOX_DEC[0] and BOX_DEC[1], linear between
 BOX_DEC = (-20.0, -40.0)        # VLASS epoch-1 positions degrade southward (VLASS memo 13)
 MAX_OFFGRID_WEIGHT = 0.01       # weight allowed to fall outside the uv grid at the chosen cell
-MIN_ANTENNAS = 3                # fewer gives a fringe, not a position
+MIN_ANTENNAS = 4                # fewer is one closure triangle: no closure amplitude, and a peak search on it is no limit
+MIN_ANTENNA_DATA = 0.25         # an antenna counts with this fraction of its data unflagged (one scan of two)
 CLEAN_SNR = 5.0                 # clean and measure at or above this dirty peak / rms
 THRESHOLD_SIGMA = 1.5           # clean threshold in rms (absolute, not tclean's nsigma); the box is tiny, so deep is safe
 SIDELOBE_RADIUS_MAS = 100.0     # where the largest PSF sidelobe is looked for
+# what image_split measures, cleared when a split is skipped
+MEASURED = ('cell', 'imsize', 'box_arcsec', 'offgrid_weight', 'beam', 'psf_sidelobe', 'rms', 'rms_ratio',
+            'peak', 'peak_snr', 'neg_peak_snr', 'peak_pixel', 'peak_offset_mas', 'offset_mas', 'cleaned',
+            'clean_ok', 'niter_done', 'resid_rms', 'resid_peak', 'flux_model')
 # The clean box is sized in beam minor axes (the resolution): a point source
 # cleaned inside a box the length of the beam's ridge spreads into components
 # along it, which no restoring beam can put back together.
@@ -38,7 +43,7 @@ CUTOUT_PX = 1024                # FITS kept per cleaned split: this many pixels 
 # Products of one image prefix, deliberately explicit.
 TCLEAN_EXTS = ('image', 'model', 'psf', 'residual', 'sumwt', 'pb', 'mask',
                'image.pbcor', 'weight')
-FILE_EXTS = ('.fits', '_residual.fits', '.png', '_srl.csv')
+FILE_EXTS = ('.fits', '_residual.fits', '.png', '_srl.csv', '.fits.pybdsf.log')   # the log is PyBDSF's own, beside the FITS
 
 
 def clear_products(prefix):
@@ -275,26 +280,39 @@ def clean_source(vis, field, prefix, cell, imsize, dirty, params, rms_thermal):
             'clean_ok': bool(resid['rms'] <= 1.1 * dirty['rms'] and resid['peak'] <= dirty['peak'])}
 
 
+def antennas_with_data(ant_flagged, minimum):
+    """How many antennas have data and at least ``minimum`` of it unflagged"""
+    n = 0
+    for fraction in ant_flagged.values():
+        if fraction < 1.0 and 1.0 - fraction >= minimum:
+            n += 1
+    return n
+
+
+def usable_antennas(ant_flagged):
+    """Antennas that count toward the MIN_ANTENNAS a split needs to be imaged"""
+    return antennas_with_data(ant_flagged, MIN_ANTENNA_DATA)
+
+
 def image_split(ctx, field, subband, src):
     """Image one split and record the result in its sources entry"""
     prefix_rel = layout.image_prefix(field, subband)
     prefix = ctx.path(prefix_rel)
     vis = ctx.path(src['path'])
     is_cal = not ctx.is_science(field)
-    n_ant = 0
-    for fraction in src['ant_flagged'].values():
-        if fraction < 1.0:
-            n_ant += 1
+    n_ant = usable_antennas(src['ant_flagged'])
     src['n_ant'] = n_ant
     src.update(image_prefix=None, fits=None, residual=None, cutout_blc=None, png=None, skipped=None)
     if src.get('duplicate_of'):
         src['skipped'] = f'duplicate phase centre of {src["duplicate_of"]}'
     elif n_ant < MIN_ANTENNAS:
-        src['skipped'] = f'{n_ant} antennas with data'
+        src['skipped'] = f'{n_ant} usable antennas, {MIN_ANTENNAS} needed'
+    clear_products(prefix)
     if src['skipped']:
+        for key in MEASURED:        # nothing of an earlier image survives a skip
+            src[key] = None
         return f'{field}/{subband}: skipped, {src["skipped"]}'
 
-    clear_products(prefix)
     cell, offgrid = choose_cell(vis, prefix)
     if is_cal:
         box = None

@@ -1,7 +1,8 @@
 """
 Global fringe fit on every calibrator scan: one solve per subband with
-combine='spw', bounded delay and rate search, applied with interp='nearest'.
-Settled by A/B on BB435O (docs/TODO.md §4): 46% -> 33% of the data flagged.
+combine='spw', bounded delay and rate search, applied with interp='linear'.
+The solve was settled by A/B on BB435O, the interpolation by the phase test
+of 2026-12-07 (docs/decisions.md).
 """
 
 REQUIRES = ('calibratorsearch',)           # steps that must be complete first
@@ -19,7 +20,7 @@ from . import flagging
 from .calibratorsearch import refant_priority
 
 GFF_FILE = layout.caltable('gff')
-GFF_INTERP = 'nearest'                  # how the table is applied downstream
+GFF_INTERP = 'linear'                   # how the table is applied downstream: between the bracketing scans
 MINSNR = 5.0
 DELAY_WINDOW_NS = [-20.0, 20.0]         # fringefit takes the delay window in ns
 RATE_WINDOW_PS = [-20.0, 20.0]          # ps/s here; fringefit wants s/s, see search_windows

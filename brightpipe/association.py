@@ -5,9 +5,21 @@ ellipse, and the likelihood ratio in the form used in this project (the
 count normalisation 374 S^-1.2088 and the 68%-ellipse convention are open
 questions, see docs).
 
-    python -m brightpipe.association <session_dir> <4FGL.fits> [--min-lr 5] [--min-snr 10] [--max-dn 3]
+    python -m brightpipe.association <session_dir> <4FGL.fits> [--selected <table.fits>]
+                                     [--min-lr 5] [--min-snr 10] [--max-dn 3]
 
-Reads catalog/catalog_fields.csv, writes catalog/associations.csv and prints it.
+Reads catalog/catalog_fields.csv, writes catalog/associations.csv and prints
+it.
+
+It also accounts for the phase centres. The sample was selected as the VLASS
+sources inside a Fermi 95% ellipse, but the key files were built by another
+rule: one pointing per bright VLASS source, a phase centre on every VLASS
+source within CIRCLE_ARCMIN of the pointing, taken faint to bright and
+skipping any within SKIP_ARCSEC of one already taken. So a scheduled centre
+can lie outside its ellipse, and a selected source can have no centre. Every
+scheduled centre is drawn in its ellipse (plots/) and listed in
+catalog/selection.csv; ``--selected`` (the selection's own table of sources,
+RA and DEC in degrees and optionally Vname) adds the sources left without one.
 """
 
 import os
@@ -16,10 +28,15 @@ import argparse
 
 import numpy as np
 
-from . import layout
+from . import layout, plots, schedule
 
 COUNT_NORM = 374.0      # background counts per sr above S Jy: COUNT_NORM * S ** COUNT_SLOPE
 COUNT_SLOPE = -1.2088
+CIRCLE_ARCMIN = 5.04    # the key-file builder gave every VLASS source this close to a pointing a phase centre
+SKIP_ARCSEC = 15.0      # and skipped a source this close to one that already had a centre
+SAME_ARCSEC = 2.0       # a selected source and a phase centre this close are the same source
+SELECTION_COLUMNS = ['fermi', 'pointing', 'field', 'vlass', 'ra', 'dec', 'status', 'ellipse_dist',
+                     'off_axis_arcmin', 'on_disk', 'class']
 
 
 def mahalanobis(assoc, fermi_center, semi_major, semi_minor, pos_angle):
@@ -40,7 +57,7 @@ def associate(fields_csv, fermi_path):
     """One row per detected or marginal field with its nearest 4FGL source"""
     from astropy.table import Table
     from astropy.coordinates import SkyCoord
-    fermi = Table.read(fermi_path)
+    fermi = Table.read(fermi_path, hdu=1)
     fermi_coords = SkyCoord(fermi['RAJ2000'], fermi['DEJ2000'])
     rows = []
     with open(fields_csv, newline='', encoding='utf-8') as f:
@@ -63,10 +80,119 @@ def associate(fields_csv, fermi_path):
     return rows
 
 
+def ellipse(fermi, i, level):
+    """((semi-major, semi-minor) in degrees, position angle) of a 4FGL
+    source at ``level`` (68 or 95), or None when the catalog has none"""
+    values = []
+    for key in ('SemiMajor', 'SemiMinor', 'PosAng'):
+        column = f'Conf_{level}_{key}'
+        if column not in fermi.colnames:
+            return None
+        values.append(float(fermi[column][i]))
+    if not np.all(np.isfinite(values)) or values[0] <= 0:
+        return None
+    return values
+
+
+def ellipse_distance(coord, fermi, i, fermi_coords):
+    """Distance from 4FGL source ``i`` in units of its 95% ellipse (under 1
+    is inside), or None when the catalog has no ellipse for it"""
+    conf = ellipse(fermi, i, 95)
+    if conf is None:
+        return None
+    return mahalanobis(coord, fermi_coords[i], conf[0], conf[1], conf[2])
+
+
+def selection_panels(key_path, fields_csv, fermi_path, selected_path=None):
+    """One panel per Fermi source the session pointed at: its 95% ellipse, the
+    pointings, every scheduled phase centre (inside the ellipse or not, in the
+    data or not) and, given the selection's table, the sources inside the
+    ellipse that have no phase centre"""
+    from astropy.table import Table
+    from astropy.coordinates import SkyCoord
+    fermi = Table.read(fermi_path, hdu=1)
+    fermi_coords = SkyCoord(fermi['RAJ2000'], fermi['DEJ2000'])
+    classes = {}
+    with open(fields_csv, newline='', encoding='utf-8') as f:
+        for row in csv.DictReader(f):
+            classes[schedule.normalize(row['field'])] = row['class']
+    catalog = schedule.parse_key(key_path)['sources']
+    panels = {}
+    for field in schedule.fields_from_key(key_path).values():
+        if field['role'] != schedule.SCIENCE or field['ra'] is None:
+            continue
+        pointing = catalog.get(field['pointing'])
+        if pointing is None or pointing['ra'] is None:
+            pointing = field
+        at = SkyCoord(pointing['ra'], pointing['dec'], unit='deg')
+        i = int(np.argmin(at.separation(fermi_coords).deg))
+        if i not in panels:
+            panels[i] = {'name': str(fermi['Source_Name'][i]).strip(), 'ra': float(fermi['RAJ2000'][i]),
+                         'dec': float(fermi['DEJ2000'][i]), 'conf95': ellipse(fermi, i, 95),
+                         'pointings': [], 'centres': [], 'missed': []}
+        panel = panels[i]
+        known = [p[0] for p in panel['pointings']]
+        if field['pointing'] not in known:
+            panel['pointings'].append((field['pointing'], pointing['ra'], pointing['dec']))
+        name = schedule.normalize(field['name'])
+        dist = ellipse_distance(SkyCoord(field['ra'], field['dec'], unit='deg'), fermi, i, fermi_coords)
+        panel['centres'].append({'name': name, 'pointing': field['pointing'], 'ra': field['ra'],
+                                 'dec': field['dec'], 'vlass': field['vlass'] or '', 'ellipse_dist': dist,
+                                 'inside': dist is not None and dist <= 1.0,
+                                 'off_axis_arcmin': field['pointing_offset_arcmin'],
+                                 'on_disk': name in classes, 'class': classes.get(name, '')})
+    if selected_path:
+        chosen = Table.read(selected_path)
+        chosen_coords = SkyCoord(chosen['RA'], chosen['DEC'], unit='deg')
+        for i, panel in panels.items():
+            centres = SkyCoord([c['ra'] for c in panel['centres']], [c['dec'] for c in panel['centres']], unit='deg')
+            aims = SkyCoord([p[1] for p in panel['pointings']], [p[2] for p in panel['pointings']], unit='deg')
+            for k in np.where(chosen_coords.separation(fermi_coords[i]).deg < 1.0)[0]:
+                dist = ellipse_distance(chosen_coords[k], fermi, i, fermi_coords)
+                if dist is None or dist > 1.0:
+                    continue
+                seps = chosen_coords[k].separation(centres).arcsec
+                nearest = int(np.argmin(seps))
+                if seps[nearest] < SAME_ARCSEC:
+                    continue
+                vlass = str(chosen['Vname'][k]).strip() if 'Vname' in chosen.colnames else ''
+                panel['missed'].append({'vlass': vlass, 'ra': float(chosen_coords[k].ra.deg),
+                                        'dec': float(chosen_coords[k].dec.deg), 'ellipse_dist': dist,
+                                        'beside': panel['centres'][nearest]['name'] if seps[nearest] < SKIP_ARCSEC else '',
+                                        'off_axis_arcmin': float(chosen_coords[k].separation(aims).arcmin.min())})
+    return sorted(panels.values(), key=lambda p: p['ra'])
+
+
+def selection_rows(panels):
+    """The sheet as a table: a row per scheduled phase centre, then a row per
+    selected source that has none"""
+    rows = []
+    for panel in panels:
+        for c in panel['centres']:
+            rows.append({'fermi': panel['name'], 'pointing': c['pointing'], 'field': c['name'], 'vlass': c['vlass'],
+                         'ra': round(c['ra'], 7), 'dec': round(c['dec'], 7),
+                         'status': 'inside the ellipse' if c['inside'] else 'outside the ellipse',
+                         'ellipse_dist': None if c['ellipse_dist'] is None else round(c['ellipse_dist'], 3),
+                         'off_axis_arcmin': c['off_axis_arcmin'], 'on_disk': c['on_disk'], 'class': c['class']})
+        for m in panel['missed']:
+            status = 'no phase centre'
+            if m['beside']:
+                status = f"no phase centre: beside {m['beside']}"
+            elif m['off_axis_arcmin'] > CIRCLE_ARCMIN:
+                status = 'no phase centre: beyond the circle'
+            rows.append({'fermi': panel['name'], 'pointing': '', 'field': '', 'vlass': m['vlass'],
+                         'ra': round(m['ra'], 7), 'dec': round(m['dec'], 7), 'status': status,
+                         'ellipse_dist': round(m['ellipse_dist'], 3),
+                         'off_axis_arcmin': round(m['off_axis_arcmin'], 3), 'on_disk': False, 'class': ''})
+    return rows
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('session_dir')
     parser.add_argument('fermi', help='4FGL catalog FITS')
+    parser.add_argument('--selected', help='FITS table of the sources the selection chose (RA, DEC in degrees, '
+                        'optional Vname); the ones with no phase centre are marked')
     parser.add_argument('--min-lr', type=float, default=5.0)
     parser.add_argument('--min-snr', type=float, default=10.0)
     parser.add_argument('--max-dn', type=float, default=3.0)
@@ -89,6 +215,33 @@ def main(argv=None):
                   f"{'pass' if r['passes'] else ''}")
     print(f'{n_pass} of {len(rows)} candidates pass (LR > {args.min_lr}, SNR > {args.min_snr}, '
           f'DN < {args.max_dn}) -> {os.path.relpath(out, args.session_dir)}')
+    session = os.path.basename(os.path.normpath(args.session_dir))
+    try:
+        key_path = schedule.find_key(os.path.join(args.session_dir, layout.INPUT))
+    except FileNotFoundError:
+        print(f'no key file in {layout.INPUT}/: the phase centres are not accounted for')
+        return rows
+    panels = selection_panels(key_path, fields_csv, args.fermi, args.selected)
+    listed = selection_rows(panels)
+    out = os.path.join(args.session_dir, layout.CATALOG, 'selection.csv')
+    with open(out, 'w', newline='', encoding='utf-8') as f:
+        w = csv.DictWriter(f, fieldnames=SELECTION_COLUMNS)
+        w.writeheader()
+        w.writerows(listed)
+    centres = [r for r in listed if r['field']]
+    missed = [r for r in listed if not r['field']]
+    n_inside = sum(r['status'] == 'inside the ellipse' for r in centres)
+    line = (f'{len(centres)} scheduled phase centres on {len(panels)} Fermi sources: {n_inside} inside their ellipse, '
+            f'{len(centres) - n_inside} outside; {sum(r["on_disk"] for r in centres)} in the data')
+    if args.selected:
+        line += f'; {len(missed)} selected sources have no phase centre'
+    print(f'{line} -> {os.path.relpath(out, args.session_dir)}')
+    sheet = os.path.join(args.session_dir, layout.plot('fermi', 'association'))
+    os.makedirs(os.path.dirname(sheet), exist_ok=True)
+    made = plots.fermi_sheet(panels, sheet, CIRCLE_ARCMIN, with_selected=bool(args.selected),
+                             title=f'{session}: scheduled phase centres and the Fermi ellipses they were selected in')
+    if made:
+        print(f'[plots] {os.path.relpath(made, args.session_dir)}')
     return rows
 
 
