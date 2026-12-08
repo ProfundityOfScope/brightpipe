@@ -100,7 +100,7 @@ def run(ctx):
                 'flagged': float(flagged),
                 'ant_flagged': stats['ant_flagged'],
                 # expected natural-weighting image rms, and the coherent flux
-                # and SNR at the phase centre (Jy); a pre-imaging indicator
+                # and SNR at the phase center (Jy); a pre-imaging indicator
                 'rms_natural': stats['rms_natural'],
                 'rms_optimal': stats['rms_optimal'],
                 'flux_center': stats['flux_center'],
@@ -118,7 +118,7 @@ def _noise_stats(vis):
     differences of consecutive integrations so a source does not count; the
     rms optimal weights would give (natural / optimal well above 1 means an
     antenna's weights are wrong); and the coherent flux and SNR at the phase
-    centre. Jy, like the data."""
+    center. Jy, like the data."""
     with ms.open_table(vis) as tb:
         a1 = tb.getcol('ANTENNA1')
         a2 = tb.getcol('ANTENNA2')
@@ -126,7 +126,7 @@ def _noise_stats(vis):
         time = tb.getcol('TIME')
         interval = tb.getcol('INTERVAL')
         weight = tb.getcol('WEIGHT')[0]
-        data = tb.getcol('DATA')[0]          # (chan, row), one polarisation
+        data = tb.getcol('DATA')[0]          # (chan, row), one polarization
         flag = tb.getcol('FLAG')[0]
     with ms.open_table(os.path.join(vis, 'ANTENNA')) as tb:
         names = tb.getcol('NAME')

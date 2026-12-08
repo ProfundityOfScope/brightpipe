@@ -21,7 +21,7 @@ import os
 from .. import layout, ms
 from .calibration import (flag_waterfall, flag_occupancy, tsys_plot, accor_plot, bandpass_plot,
                           sbd_plot, fringe_plot, fringe_matrix, flags_by_scan)
-from .visibilities import calibrator_vis, amp_vs_uvdist, field_antenna_matrix, weights_vs_time
+from .visibilities import calibrator_vis, amp_vs_uvdist, field_antenna_matrix, weights_vs_time, SPREAD_MARK
 from .images import image_quicklook, detections_sheet, band_offsets, peak_positions, rms_check, snr_hist
 from .sky import sky_map, nearest_calibrators, fermi_sheet
 
@@ -80,10 +80,10 @@ def make_all(ctx, which=None, flag_stage=None, flag_before='apriori'):
     tables = {c.name: ctx.path(c.table) for c in ctx.caltables}
     if want('tsys') and 'tsys' in tables and os.path.exists(tables['tsys']):
         made.append(tsys_plot(tables['tsys'], ctx.path(layout.plot('tsys', 'apriorical')), t0=t0,
-                              title=f'{sid}: Tsys solutions; grey x = flagged'))
+                              title=f'{sid}: Tsys solutions; gray x = flagged'))
     if want('accor') and 'accor' in tables and os.path.exists(tables['accor']):
         made.append(accor_plot(tables['accor'], ctx.path(layout.plot('accor', 'apriorical')), t0=t0,
-                               title=f'{sid}: autocorrelation normalisation; grey x = flagged'))
+                               title=f'{sid}: autocorrelation normalization; gray x = flagged'))
     if want('sbd') and 'sbd' in tables and os.path.exists(tables['sbd']):
         made.append(sbd_plot(tables['sbd'], ctx.path(layout.plot('sbd', 'calibratorsearch')), minsnr=calibratorsearch.MINSNR,
                              title=f'{sid}: instrumental delay (scan {ctx.sbd_scan}, refant {ctx.refant})'))
@@ -97,7 +97,7 @@ def make_all(ctx, which=None, flag_stage=None, flag_before='apriori'):
     scans = ms.scan_info(ctx.ms) if have_ms and (want('gff_matrix') or want('flags_by_scan') or want('sky_map')) else None
     if want('gff') and 'gff' in tables and os.path.exists(tables['gff']):
         made.append(fringe_plot(tables['gff'], ctx.path(layout.plot('gff', 'globalfringefit')), minsnr=globalfringefit.MINSNR, t0=t0,
-                                title=f'{sid}: fringe-fit solutions relative to {ctx.refant}; grey x = no solution'))
+                                title=f'{sid}: fringe-fit solutions relative to {ctx.refant}; gray x = no solution'))
     if want('gff_matrix') and 'gff' in tables and os.path.exists(tables['gff']):
         made.append(fringe_matrix(tables['gff'], ctx.path(layout.plot('gff_matrix', 'globalfringefit')), scans=scans,
                                   title=f'{sid}: fringe-fit solutions per antenna and scan (spws solved)'))
@@ -138,7 +138,9 @@ def make_all(ctx, which=None, flag_stage=None, flag_before='apriori'):
                                           title=f'{sid}: amplitude calibrators, vector-averaged amplitude per baseline and scan'))
         if want('field_matrix'):
             made.append(field_antenna_matrix(sources, ctx.path(layout.plot('field_matrix', 'applysplit')),
-                                             title=f'{sid}: flagged fraction per field and antenna after calibration (orange: calibrators)'))
+                                             title=f'{sid}: flagged fraction per pointing and antenna after calibration\n'
+                                                   f'orange names: calibrators; mean over a pointing\'s phase centers, '
+                                                   f'dot where they differ by more than {SPREAD_MARK}'))
         if want('sky_map') and scans:
             roles = {}
             for v in scans.values():

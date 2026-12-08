@@ -12,7 +12,7 @@ DETECT_SNR = 6.0          # a detection on its own, in either band
 COUNTERPART_SNR = 4.0     # the other band counts at or above this, at the same position
 MATCH_MAJORS = 3.0        # "same position" in two bands: inside an ellipse this many beam major axes along
 MATCH_MINORS = 3.0        # the beam and this many minor axes across it (a peak can sit a comb tooth along)
-CLUSTER_ARCSEC = 1.0      # phase centres closer than this are one candidate
+CLUSTER_ARCSEC = 1.0      # phase centers closer than this are one candidate
 NO_DATA = 'no data'       # class of a field no subband of which had the antennas to be imaged
 LIMIT_SIGMA = 6.0         # flux limit for an empty box (the blind threshold)
 LIMIT_SIGMA_KNOWN = 3.0   # flux limit at a position the other band fixed
@@ -93,7 +93,7 @@ def _row(columns, base, **values):
 
 
 def peak_position(src):
-    """RA, Dec (deg) of the dirty peak from its offset to the phase centre"""
+    """RA, Dec (deg) of the dirty peak from its offset to the phase center"""
     east, north = src['peak_offset_mas']
     dec = src['dec'] + north / 3.6e6
     ra = src['ra'] + east / 3.6e6 / np.cos(np.radians(src['dec']))
@@ -294,22 +294,22 @@ def field_row(ctx, field, subbands, fits):
 
 
 def cluster(ctx, rows):
-    """Candidate ids for science phase centres within CLUSTER_ARCSEC of each
+    """Candidate ids for science phase centers within CLUSTER_ARCSEC of each
     other (the same VLASS source correlated in two pointings); the field with
     the highest peak SNR is primary"""
-    centres = []
+    centers = []
     for row in rows:
         dec = np.radians(row['pc_dec'])
         placed = False
-        for i, (ra0, dec0, members) in enumerate(centres):
+        for i, (ra0, dec0, members) in enumerate(centers):
             sep = np.hypot((row['pc_ra'] - ra0) * np.cos(dec), row['pc_dec'] - dec0) * 3600
             if sep <= CLUSTER_ARCSEC:
                 members.append(row)
                 placed = True
                 break
         if not placed:
-            centres.append((row['pc_ra'], row['pc_dec'], [row]))
-    for n, (ra0, dec0, members) in enumerate(centres, start=1):
+            centers.append((row['pc_ra'], row['pc_dec'], [row]))
+    for n, (ra0, dec0, members) in enumerate(centers, start=1):
         best = max(members, key=lambda r: max(r['lower_peak_snr'] or 0, r['upper_peak_snr'] or 0))
         for row in members:
             row['candidate_id'] = f'C{n:03d}'
@@ -389,7 +389,7 @@ def sheet_row(ctx, field, subbands):
         if src.get('peak_snr') is not None:
             imaged[subband] = src
     best = max(imaged, key=lambda sb: imaged[sb]['peak_snr'])
-    centre = imaged[best]['peak_offset_mas']
+    center = imaged[best]['peak_offset_mas']
     bands = []
     for subband in ctx.config.subbands:
         src = imaged.get(subband)
@@ -398,9 +398,9 @@ def sheet_row(ctx, field, subbands):
             continue
         label = f'{subband}: {src["peak"] * 1e3:.2f} mJy, {src["peak_snr"]:.1f} sigma\n'
         if subband == best:
-            label += f'{src["offset_mas"]:.0f} mas from the phase centre'
+            label += f'{src["offset_mas"]:.0f} mas from the phase center'
         else:
-            apart = np.hypot(src['peak_offset_mas'][0] - centre[0], src['peak_offset_mas'][1] - centre[1])
+            apart = np.hypot(src['peak_offset_mas'][0] - center[0], src['peak_offset_mas'][1] - center[1])
             label += f'{apart:.0f} mas from the {best} peak'
         band = {'label': label, 'peak': src['peak_offset_mas'], 'beam': src['beam']}
         if src.get('fits'):
@@ -411,7 +411,7 @@ def sheet_row(ctx, field, subbands):
             band['label'] += ', not cleaned'
         bands.append(band)
     minor, major, pa = max((src['beam'] for src in imaged.values()), key=lambda beam: beam[1])
-    row = {'field': field, 'of': best, 'centre': centre, 'bands': bands,
+    row = {'field': field, 'of': best, 'center': center, 'bands': bands,
            'tolerance': (MATCH_MAJORS * major, MATCH_MINORS * minor, pa),
            'half': SHEET_MARGIN * MATCH_MAJORS * major, 'verdict': 'one band imaged'}
     offset = band_offset(subbands.get('lower'), subbands.get('upper'))
@@ -451,7 +451,7 @@ def make_plots(ctx, field_rows, suffix):
                 points.append((field, subband, src['rms_natural'], src['rms'], kind))
     plots.detections_sheet(rows, ctx.path(layout.plot(f'detections{suffix}', 'catalog')),
                            match=f'match ellipse: {MATCH_MAJORS:g} majors along the beam, {MATCH_MINORS:g} minors across',
-                           title=f'{session}: detected and marginal fields, the subbands on one centre and one scale')
+                           title=f'{session}: detected and marginal fields, the subbands on one center and one scale')
     plots.band_offsets(offsets, ctx.path(layout.plot(f'band_offsets{suffix}', 'catalog')), MATCH_MAJORS, MATCH_MINORS,
                        title=f'{session}: how far apart the two subbands put their brightest pixel, in beam axes')
     plots.peak_positions(peaks, ctx.path(layout.plot(f'peak_positions{suffix}', 'catalog')),

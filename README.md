@@ -61,7 +61,7 @@ the first run; `brightpipe/config.py` documents its keys.
 | `catalog` | PyBDSF on detections, the two bands paired per field, summary plots |
 
 The Fermi association is run by hand afterwards. It also accounts for every
-scheduled phase centre against the Fermi ellipse it was selected for
+scheduled phase center against the Fermi ellipse it was selected for
 (`catalog/selection.csv`, `plots/12_fermi.png`).
 
 ## Development note

@@ -4,7 +4,7 @@ Field roles from the sched keyin file.
 The correlator writes one MS field per phase center plus one per calibrator,
 so the names in the FIELD table do not say what anything is. The sched key
 file with the multi-phase-center additions (``<exp>_mpc.key``) does: every
-scan line is labelled ``object: amplitude calibrator | primary target |
+scan line is labeled ``object: amplitude calibrator | primary target |
 primary target phase calibrator prior/after | secondary target`` and carries
 ``centers='<pointing>_pcn'`` or ``centers=''``; a ``pcenters`` block maps each
 pointing to its ``P<field>p<center>`` phase centers; source lines carry
@@ -283,7 +283,7 @@ def unexplained_fields(fields, ms_names, overrides=None):
 
 def unexplained_sources(fields, names, overrides=None):
     """Like unexplained_fields, but a pointing name counts as explained: the
-    correlator's SOURCE table lists each pointing beside its phase centres."""
+    correlator's SOURCE table lists each pointing beside its phase centers."""
     pointings = set()
     for info in fields.values():
         if info.get('pointing'):

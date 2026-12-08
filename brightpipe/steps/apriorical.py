@@ -1,5 +1,5 @@
 """
-A priori calibration: autocorrelation normalisation (accor, smoothed), gain
+A priori calibration: autocorrelation normalization (accor, smoothed), gain
 curves and Tsys from the MS subtables. Also writes
 reports/flag_suggestions.txt: the windows where an antenna's Tsys or accor
 sits far from the array's, as manual_flags lines ready to paste. Nothing is

@@ -15,8 +15,8 @@ def beam_patch(beam, xy, color):
 
 
 def uv_panel(ax, uv, beam=None):
-    """uv coverage of one split: both conjugates, coloured by the outer
-    antenna and labelled once per baseline, with the beam's long axis dashed
+    """uv coverage of one split: both conjugates, colored by the outer
+    antenna and labeled once per baseline, with the beam's long axis dashed
     through the origin (the direction with the least coverage)"""
     u, v, a1, a2, names = uv['u'], uv['v'], uv['a1'], uv['a2'], uv['names']
     lim = 1.08 * max(float(np.abs(u).max()), float(np.abs(v).max()), 1e-6)
@@ -44,8 +44,8 @@ def uv_panel(ax, uv, beam=None):
 
 def image_quicklook(image, psf, cell_mas, peak_xy, out, beam=None, uv=None, title=None, box_px=96):
     """Four panels: the whole box block-max downsampled with the peak boxed
-    and the phase centre ringed; the image around its peak at native
-    resolution with the phase centre ringed and the beam drawn in the
+    and the phase center ringed; the image around its peak at native
+    resolution with the phase center ringed and the beam drawn in the
     corner; the PSF at the same scale with the measured beam over it; and
     the uv coverage. East is left. The cell is a third of the beam minor
     axis, so the zoom is kept small."""
@@ -71,7 +71,7 @@ def image_quicklook(image, psf, cell_mas, peak_xy, out, beam=None, uv=None, titl
     ax_field.plot((c - px) * cell_mas, (py - c) * cell_mas, 's', mfc='none', mec='cyan', ms=12)
     ax_field.plot(0, 0, 'o', mfc='none', mec='cyan', ms=9, mew=1.0)
     ax_field.set_title(f'whole box, block max over {k} px', fontsize=9)
-    ax_field.set_xlabel('mas east of the phase centre')
+    ax_field.set_xlabel('mas east of the phase center')
     ax_field.set_ylabel('mas north')
 
     vmax = float(np.nanmax(cut))
@@ -84,7 +84,7 @@ def image_quicklook(image, psf, cell_mas, peak_xy, out, beam=None, uv=None, titl
         corner = (extent[0] - 0.14 * (extent[0] - extent[1]), extent[2] + 0.14 * (extent[3] - extent[2]))
         ax_zoom.add_patch(beam_patch(beam, corner, 'white'))
     ax_zoom.set_title(f'around the peak (mJy), {box_px} px', fontsize=9)
-    ax_zoom.set_xlabel('mas east of the phase centre')
+    ax_zoom.set_xlabel('mas east of the phase center')
 
     ax_psf.imshow(psf_cut, origin='lower', cmap='RdBu_r', vmin=-1, vmax=1,
                   extent=[hp * cell_mas, -hp * cell_mas, -hp * cell_mas, hp * cell_mas])
@@ -112,14 +112,14 @@ FIELDS_PER_ROW = 2        # fields side by side on the detections sheet
 
 def detections_sheet(rows, out, title=None, match=None):
     """One block per detected or marginal field and one panel per subband,
-    the panels of a block centred on the same sky position at the same scale,
+    the panels of a block centered on the same sky position at the same scale,
     so the peaks of the subbands can be compared. ``rows`` = [{'field', 'of'
-    (the subband whose peak is the centre), 'centre' (mas east, north of the
-    phase centre), 'half' (mas), 'tolerance' (the match ellipse: semi-axes
+    (the subband whose peak is the center), 'center' (mas east, north of the
+    phase center), 'half' (mas), 'tolerance' (the match ellipse: semi-axes
     along and across the beam in mas, and its PA), 'verdict' (the line under
     the field name), 'bands': [{'label', 'fits', 'cell', 'origin' (pixel of
-    the phase centre in the FITS), 'peak' (mas east, north of the phase
-    centre), 'beam'}]}]. A band without a FITS gets a grey panel; each
+    the phase center in the FITS), 'peak' (mas east, north of the phase
+    center), 'beam'}]}]. A band without a FITS gets a gray panel; each
     band's own peak is ringed, and a ring inside the ellipse is the same
     position. ``match`` names the ellipse in the legend. Every panel is
     placed in inches, so the sheet grows with the fields and never stretches."""
@@ -143,7 +143,7 @@ def detections_sheet(rows, out, title=None, match=None):
     fig = plt.figure(figsize=(width, height))
     for i, row in enumerate(rows):
         half = row['half']
-        east0, north0 = row['centre']
+        east0, north0 = row['center']
         x0 = left + (i % per_row) * (block + outer)
         y0 = height - top - (i // per_row) * pitch - above - PANEL_IN
         fig.text(x0 / width, (y0 + PANEL_IN + 0.72) / height, row['field'], fontsize=9.5, fontweight='bold', va='bottom')
@@ -163,12 +163,12 @@ def detections_sheet(rows, out, title=None, match=None):
             if band.get('fits'):
                 data = np.squeeze(pyfits.getdata(band['fits']))
                 cell = band['cell']
-                xc = band['origin'][0] - east0 / cell          # the common centre in this band's pixels
+                xc = band['origin'][0] - east0 / cell          # the common center in this band's pixels
                 yc = band['origin'][1] + north0 / cell
                 h = int(np.ceil(half / cell))
                 x_lo, x_hi = max(int(round(xc)) - h, 0), min(int(round(xc)) + h + 1, data.shape[1])
                 y_lo, y_hi = max(int(round(yc)) - h, 0), min(int(round(yc)) + h + 1, data.shape[0])
-                if x_hi > x_lo and y_hi > y_lo:    # else this band's cutout does not reach the common centre
+                if x_hi > x_lo and y_hi > y_lo:    # else this band's cutout does not reach the common center
                     cut = data[y_lo:y_hi, x_lo:x_hi] * 1e3
             if cut is None:
                 ax.text(0, 0, 'no image', ha='center', va='center', fontsize=8, color='0.45')
@@ -198,8 +198,8 @@ def detections_sheet(rows, out, title=None, match=None):
 
 def peak_positions(points, out, title=None):
     """Where the brightest pixel of every science image falls in its search
-    box: noise peaks land anywhere, so a crowd at the centre or along an edge
-    is an artefact. ``points`` = [(field, subband, east mas, north mas, snr,
+    box: noise peaks land anywhere, so a crowd at the center or along an edge
+    is an artifact. ``points`` = [(field, subband, east mas, north mas, snr,
     class, box half-width arcsec)]; fields with a detection are filled and named."""
     if not points:
         return None
@@ -226,7 +226,7 @@ def peak_positions(points, out, title=None):
     ax.set_xlim(edge, -edge)
     ax.set_ylim(-edge, edge)
     ax.set_aspect('equal')
-    ax.set_xlabel('arcsec east of the phase centre')
+    ax.set_xlabel('arcsec east of the phase center')
     ax.set_ylabel('arcsec north')
     handles = [plt.Line2D([], [], marker='o', ls='', color=LOWER, mfc='none', label='lower'),
                plt.Line2D([], [], marker='o', ls='', color=UPPER, mfc='none', label='upper'),

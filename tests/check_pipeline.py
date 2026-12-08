@@ -358,12 +358,12 @@ check(_img.usable_antennas(flagged) == 3 and _img.usable_antennas(flagged) < _im
       'usable_antennas: three antennas with a quarter of their data are short of the four a split needs')
 from brightpipe.steps import catalog as _cat
 short = {'skipped': '3 usable antennas, 4 needed'}
-twin = {'skipped': 'duplicate phase centre of P1', 'duplicate_of': 'P1'}
+twin = {'skipped': 'duplicate phase center of P1', 'duplicate_of': 'P1'}
 check(_cat.classify(short, short) == _cat.NO_DATA and _cat.classify(short, None) == _cat.NO_DATA,
       'classify: no data when every subband was skipped for want of antennas')
 check(_cat.classify(short, {'peak_snr': 3.0}) == 'none' and _cat.classify(short, {'peak_snr': 7.0}) == 'detected'
       and _cat.classify(twin, twin) == 'none',
-      'classify: one imaged subband still classes the field; a duplicate phase centre is not no data')
+      'classify: one imaged subband still classes the field; a duplicate phase center is not no data')
 
 # --- association from catalog_fields.csv against a synthetic 4FGL table (CASA-free)
 from brightpipe import association as _assoc
@@ -393,9 +393,9 @@ with tempfile.TemporaryDirectory() as tmp:
           'association scores only detected or marginal fields and keeps the LR form')
     check(os.path.exists(os.path.join(run, 'catalog', 'associations.csv')), 'associations.csv written')
     check('no key file' in said.getvalue() and not os.path.exists(os.path.join(run, 'plots', '12_fermi.png')),
-          'without a key file the associations are still written and the phase centres are left unaccounted')
+          'without a key file the associations are still written and the phase centers are left unaccounted')
 
-    # the phase centres against the ellipse: P173p00 on the pointing and in the data, p01 inside but in a
+    # the phase centers against the ellipse: P173p00 on the pointing and in the data, p01 inside but in a
     # file that is not there, p02 a source 4 arcmin off and outside the ellipse
     os.makedirs(os.path.join(run, 'input'))
     with open(os.path.join(run, 'input', 'bb435c_mpc.key'), 'w') as f:
@@ -410,7 +410,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 "pcenters /\nname='1339+109_pcn' sources='P173p00','P173p01','P173p02' /\nendcent /\n"
                 "  source= 0000+000  dwell=   30.0  centers='' / ! scan 1 num_sta 8 object: primary target phase calibrator prior\n"
                 "  source= 1339+109  dwell=  210.0  centers='1339+109_pcn' / ! scan 2 num_sta 8 object: primary target\n")
-    # the selection's own sources: the three with a centre's position or near one, and two without a centre
+    # the selection's own sources: the three with a center's position or near one, and two without a center
     chosen = _Table({'Vname': ['on P00', 'beside P01', 'far', 'outside'],
                      'RA': [205.5, 205.525 + 8.0 / 3600, 205.5556, 206.0],
                      'DEC': [10.7, 10.725, 10.7806, 10.7]})
@@ -418,28 +418,28 @@ with tempfile.TemporaryDirectory() as tmp:
     key_path = os.path.join(run, 'input', 'bb435c_mpc.key')
     fields_csv = os.path.join(run, 'catalog', 'catalog_fields.csv')
     panels = _assoc.selection_panels(key_path, fields_csv, fermi, chosen_path)
-    centres = {c['name']: c for c in panels[0]['centres']}
-    check(len(panels) == 1 and panels[0]['pointings'][0][0] == '1339+109' and len(centres) == 3
+    centers = {c['name']: c for c in panels[0]['centers']}
+    check(len(panels) == 1 and panels[0]['pointings'][0][0] == '1339+109' and len(centers) == 3
           and panels[0]['conf95'] == [0.08, 0.065, 30.0],
-          'selection_panels puts every scheduled phase centre under the Fermi source nearest its pointing')
-    check(centres['P173P00']['inside'] and centres['P173P00']['on_disk'] and centres['P173P00']['class'] == 'detected'
-          and centres['P173P01']['inside'] and centres['P173P01']['on_disk'] and centres['P173P01']['class'] == 'none'
-          and not centres['P173P02']['inside'] and not centres['P173P02']['on_disk'] and centres['P173P02']['ellipse_dist'] > 1,
-          'a centre is inside or outside the 95% ellipse, and in the data when the field catalog has it')
+          'selection_panels puts every scheduled phase center under the Fermi source nearest its pointing')
+    check(centers['P173P00']['inside'] and centers['P173P00']['on_disk'] and centers['P173P00']['class'] == 'detected'
+          and centers['P173P01']['inside'] and centers['P173P01']['on_disk'] and centers['P173P01']['class'] == 'none'
+          and not centers['P173P02']['inside'] and not centers['P173P02']['on_disk'] and centers['P173P02']['ellipse_dist'] > 1,
+          'a center is inside or outside the 95% ellipse, and in the data when the field catalog has it')
     missed = {m['vlass']: m for m in panels[0]['missed']}
     check(sorted(missed) == ['beside P01', 'far'] and missed['beside P01']['beside'] == 'P173P01'
           and missed['far']['beside'] == '' and missed['far']['off_axis_arcmin'] > _assoc.CIRCLE_ARCMIN,
-          'a selected source inside the ellipse with no centre is listed: beside a centre that took its place, or beyond the circle')
+          'a selected source inside the ellipse with no center is listed: beside a center that took its place, or beyond the circle')
     listed = _assoc.selection_rows(panels)
     status = [r['status'] for r in listed]
     check(status == ['inside the ellipse', 'inside the ellipse', 'outside the ellipse',
-                     'no phase centre: beside P173P01', 'no phase centre: beyond the circle'],
-          'selection_rows lists the scheduled centres and then the selected sources without one')
+                     'no phase center: beside P173P01', 'no phase center: beyond the circle'],
+          'selection_rows lists the scheduled centers and then the selected sources without one')
     with contextlib.redirect_stdout(io.StringIO()) as said:
         _assoc.main([run, fermi, '--selected', chosen_path])
-    check('3 scheduled phase centres on 1 Fermi sources: 2 inside their ellipse, 1 outside; 2 in the data; '
-          '2 selected sources have no phase centre' in said.getvalue(),
-          'the association run says how the phase centres stand')
+    check('3 scheduled phase centers on 1 Fermi sources: 2 inside their ellipse, 1 outside; 2 in the data; '
+          '2 selected sources have no phase center' in said.getvalue(),
+          'the association run says how the phase centers stand')
     check(os.path.exists(os.path.join(run, 'plots', '12_fermi.png'))
           and os.path.exists(os.path.join(run, 'catalog', 'selection.csv')),
           'the Fermi sheet and selection.csv are written with the associations')
@@ -458,7 +458,7 @@ check(pairs == {'T1': ['CALA'], 'T2': ['CALA', 'CALB']},
 x, y = sky.project([271.0, 270.0], [-25.0, -24.0], 270.0, -25.0)
 check(x[0] > 0.9 and abs(x[1]) < 1e-9 and abs(y[1] - 1.0) < 1e-3, 'project puts east at +x and north at +y, in degrees')
 ra, dec = sky.galactic_to_icrs(0.0, 0.0)
-check(abs(ra - 266.405) < 0.01 and abs(dec + 28.936) < 0.01, 'galactic_to_icrs puts the Galactic centre at 17h45.6m -28.94')
+check(abs(ra - 266.405) < 0.01 and abs(dec + 28.936) < 0.01, 'galactic_to_icrs puts the Galactic center at 17h45.6m -28.94')
 from brightpipe import layout as _layout
 check(_layout.plot('tsys', 'apriorical') == os.path.join('plots', '05_tsys.png')
       and _layout.plot('fermi', 'association') == os.path.join('plots', '12_fermi.png'),
