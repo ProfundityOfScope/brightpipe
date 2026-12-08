@@ -124,7 +124,6 @@ def check_solutions(bps, names, head, live):
 
 def run(ctx):
     vis = ctx.ms
-    cfg = ctx.config
     # Solve on the flagging step's flags, whatever a later step left behind
     flags.restore_flags(vis, flagging.FLAG_VERSION)
     with ms.open_msmd(vis) as msmd:

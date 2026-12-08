@@ -1,4 +1,9 @@
-"""Flags the newly imported data"""
+"""
+Flag the averaged MS before anything is solved on it: quack at both ends of
+every scan, the manual_flags of the config, then tfcrop. Each stage is saved
+as a flag version and written to the flag report; the solve steps start from
+the last one.
+"""
 
 REQUIRES = ('importdata',)                  # steps that must be complete first
 FLAG_STAGES = ('quack', 'manual', 'tfcrop')   # flag-report stages this step writes

@@ -44,7 +44,7 @@ class PipelineContext:
         self.sources = {}
         self.durations = {}
         for key, value in (state or {}).items():
-            if key in self.STATE_KEYS:          # older files carried more; dropped on save
+            if key in self.STATE_KEYS:          # a key this version does not keep is dropped on save
                 setattr(self, key, value)
         self.fields = None                      # the schedule table, loaded on first use
 
@@ -128,7 +128,6 @@ class PipelineContext:
     def from_dict(cls, workdir, d, config=None):
         caltables = []
         for c in d.get('caltables', []):
-            c.pop('enabled', None)             # older state files
             caltables.append(CalTable(**c))
         ctx = cls(workdir, config=config, caltables=caltables,
                   status=d.get('status', {}), state=d.get('state', {}))

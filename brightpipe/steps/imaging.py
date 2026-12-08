@@ -2,8 +2,8 @@
 Image every split: a natural-weighted dirty image at a cell set by the
 measured PSF beam, the detection statistic (peak over robust rms) read from
 it, and a short clean inside a box around anything at CLEAN_SNR or better.
-Unmasked cleaning runs away on the seven-antenna PSF (docs/TODO.md §5), so
-no clean here is ever unmasked.
+Unmasked cleaning runs away on the seven-antenna PSF, so no clean here is
+ever unmasked.
 """
 
 REQUIRES = ('applysplit',)   # steps that must be complete first

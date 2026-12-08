@@ -5,7 +5,7 @@ Runs after importdata and before apriorical (gencal caltype='gc' reads the
 subtable). The correlator wrote one DPFU per antenna for all bands; here each
 (antenna, spw) row gets the ANTAB group whose frequency range contains the
 spw center, both polarization slots filled. Every row before and after is
-printed and written to work/support/gaincurve.txt. This is the one sanctioned
+printed and written to reports/gaincurve.txt. This is the one sanctioned
 table-tool write in the pipeline: a few hundred numbers, inspectable.
 """
 

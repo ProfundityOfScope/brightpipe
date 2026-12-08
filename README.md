@@ -62,7 +62,8 @@ the first run; `brightpipe/config.py` documents its keys.
 
 The Fermi association is run by hand afterwards. It also accounts for every
 scheduled phase center against the Fermi ellipse it was selected for
-(`catalog/selection.csv`, `plots/12_fermi.png`).
+(`catalog/selection.csv`, `plots/12_fermi.png`) and draws the likelihood ratio
+of each detection term by term (`plots/12_associations.png`).
 
 ## Development note
 

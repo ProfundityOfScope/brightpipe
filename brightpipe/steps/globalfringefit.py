@@ -2,7 +2,8 @@
 Global fringe fit on every calibrator scan: one solve per subband with
 combine='spw', bounded delay and rate search, applied with interp='linear'.
 The solve was settled by A/B on BB435O, the interpolation by the phase test
-of 2026-12-07 (docs/decisions.md).
+of 2026-12-07: applied nearest, one applycal over all spws put the first half
+of the first target scan after a calibrator scan 153 s off in rate phase.
 """
 
 REQUIRES = ('calibratorsearch',)           # steps that must be complete first
