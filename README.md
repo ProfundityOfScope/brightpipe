@@ -22,7 +22,8 @@ cd /data/BB435O                       # the .idifits files and the <exp>_mpc.key
 <casa>/bin/python3 -m brightpipe.pipeline . --fields P211P00,P274P00   # splits, images, catalog for a few fields
 <casa>/bin/python3 -m brightpipe.plots . [plot names]       # remake diagnostic plots
 <casa>/bin/python3 -m brightpipe.rollup out/ /data/BB435*   # one table set for several sessions
-python -m brightpipe.association /data/BB435O 4FGL.fits     # Fermi association of the candidates
+<casa>/bin/python3 -m brightpipe.association /data/BB435O 4FGL.fits [--selected sources.fits]
+                                                            # Fermi association of the candidates; every phase centre against its ellipse
 python -m brightpipe.idi file.idifits                       # what a FITS-IDI file carries
 python -m brightpipe.schedule bb435o_mpc.key                # what the key file says
 python tests/check.py                                       # the CASA-free checks
@@ -40,11 +41,12 @@ BB435O/
   ms/        obs.ms and its flag versions (regenerable from input/)
   cal/       calibration tables
   reports/   flagreport.json, flag_suggestions.txt, schedule.json, calibratorsearch_report.txt, ...
-  plots/     calibration diagnostics and the catalog plots
+  plots/     calibration diagnostics and the catalog plots, <nn>_<plot>.png by the step that first makes each
   logs/      one CASA log per run
   splits/    <field>_<subband>.ms, deletable once imaged
   images/    <field>_<subband>.png for every split; .fits cutouts for cleaned ones
-  catalog/   catalog_fields.csv, catalog.csv, calibrators.csv, imaging_summary.txt
+  catalog/   catalog_fields.csv, catalog.csv, calibrators.csv, imaging_summary.txt;
+             associations.csv and selection.csv from the association
 ```
 
 `input/` is the only directory never deleted; `ms/` and `splits/` are the
@@ -71,11 +73,18 @@ which step to rerun from.
 | `flagging` | quack, `manual_flags`, tfcrop | flag versions `quack`, `manual`, `tfcrop` |
 | `apriorical` | accor, gain curve, Tsys; writes the flag suggestions | `cal/cal.{acc,gcal,tsys}`, `reports/flag_suggestions.txt` |
 | `calibratorsearch` | reference antenna and delay scan by trying every interior calibrator scan; the instrumental delay | `cal/cal.sbd`, `reports/calibratorsearch_report.txt` |
-| `globalfringefit` | fringe fit on every calibrator scan, per subband with spws combined, applied nearest in time | `cal/cal.gff` |
+| `globalfringefit` | fringe fit on every calibrator scan, per subband with spws combined, applied with linear interpolation in time | `cal/cal.gff` |
 | `bandpass` | bandpass on the amplitude-calibrator scans every antenna has solutions for; edge flags; ACSCL | `cal/cal.{bps,acscl}`, flag version `edges` |
 | `applysplit` | applycal, light rflag, one split per field and subband with its noise and coherence numbers | `splits/`, flag versions `applycal`, `postcal` |
 | `imaging` | natural dirty image at a cell set by the measured PSF beam, peak statistic, boxed clean above 5 sigma | `images/`, per-split numbers in `state.json` |
-| `catalog` | PyBDSF on detections, the two bands paired per field with a class, candidates clustered, calibrator quality, summary plots | `catalog/`, `plots/{detections,rms_check,snr_hist}.png` |
+| `catalog` | PyBDSF on detections, the two bands paired per field with a class, candidates clustered, calibrator quality, summary plots | `catalog/`, `plots/11_{detections,band_offsets,peak_positions,rms_check,snr_hist}.png` |
+
+The association is run by hand after the steps. Beside the likelihood ratios
+it accounts for the phase centres: `catalog/selection.csv` and
+`plots/12_fermi.png` show every scheduled centre in or out of the Fermi 95%
+ellipse it was selected for, whether its correlator file is in the data, and,
+with `--selected` (the selection's own table of VLASS sources), the selected
+sources that were given no phase centre.
 
 Each step module declares `REQUIRES` (steps it needs), `CALTABLES` and
 `FLAG_STAGES` (what it produces, dropped on a rerun from it) and, for a

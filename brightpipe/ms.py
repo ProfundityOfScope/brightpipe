@@ -62,3 +62,13 @@ def scan_info(vis):
             ants = set(int(a) for a in msmd.antennasforscan(s))
             scans[int(s)] = {'field': field, 'ants': ants}
     return scans
+
+
+def scan_times(vis):
+    """scan -> (start, end) in seconds from the MS"""
+    times = {}
+    with open_msmd(vis) as msmd:
+        for s in msmd.scannumbers():
+            t = msmd.timesforscan(s)
+            times[int(s)] = (float(t.min()), float(t.max()))
+    return times

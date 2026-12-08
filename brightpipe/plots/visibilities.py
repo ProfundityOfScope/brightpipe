@@ -38,17 +38,52 @@ def _split_vis(path):
     return d
 
 
-def calibrator_vis(paths, out, title=None, t0=None):
-    """Corrected visibilities of one calibrator against time: a row per
+def scan_axis(splits):
+    """A time axis with the gaps between scans taken out: every scan gets a
+    slot one unit wide and time runs left to right inside it. Returns
+    ({scan: (slot, start, end)}, tick positions, tick labels); the labels
+    are the scan number over its UT start."""
+    spans = {}
+    for d in splits.values():
+        for scan in sorted(set(d['scan'].tolist())):
+            t = d['time'][d['scan'] == scan]
+            lo, hi = float(t.min()), float(t.max())
+            if scan in spans:
+                lo, hi = min(lo, spans[scan][0]), max(hi, spans[scan][1])
+            spans[scan] = (lo, hi)
+    slots = {}
+    ticks, labels = [], []
+    for k, scan in enumerate(sorted(spans)):
+        lo, hi = spans[scan]
+        slots[scan] = (k, lo, hi)
+        ticks.append(k + 0.5)
+        minutes = int(lo % 86400) // 60          # MS times are UTC seconds
+        labels.append(f'{scan}\n{minutes // 60:02d}:{minutes % 60:02d}')
+    return slots, ticks, labels
+
+
+def on_scan_axis(time, scan, slots):
+    """Positions on the scan axis: 0.1 to 0.9 of each scan's slot"""
+    x = np.empty(time.size)
+    for s in set(scan.tolist()):
+        k, lo, hi = slots[s]
+        m = scan == s
+        x[m] = k + 0.1 + 0.8 * (time[m] - lo) / max(hi - lo, 1.0)
+    return x
+
+
+def calibrator_vis(paths, out, title=None):
+    """Corrected visibilities of one calibrator, scan by scan: a row per
     antenna with data, its baselines coloured by the other antenna; amplitude
-    and phase per subband. ``paths`` = {subband: split MS}."""
+    and phase per subband. The x axis is the scans side by side with the
+    time between them left out, so they can be compared. ``paths`` =
+    {subband: split MS}."""
     plt = mpl()
     splits = {}
     for sb, path in paths.items():
         splits[sb] = _split_vis(path)
     names = next(iter(splits.values()))['names']
-    if t0 is None:
-        t0 = min(float(d['time'].min()) for d in splits.values())
+    slots, ticks, labels = scan_axis(splits)
     present = []
     for i in range(len(names)):
         for d in splits.values():
@@ -70,24 +105,29 @@ def calibrator_vis(paths, out, title=None, t0=None):
                     continue
                 vis = d['vis'][m].copy()
                 vis[d['a2'][m] == row] = np.conj(vis[d['a2'][m] == row])   # phase as seen from this antenna
-                h = hours(d['time'][m], t0)
-                ax_amp.plot(h, np.abs(vis), '.', ms=3, color=ant_color(other))
-                ax_phase.plot(h, np.degrees(np.angle(vis)), '.', ms=3, color=ant_color(other))
+                x = on_scan_axis(d['time'][m], d['scan'][m], slots)
+                ax_amp.plot(x, np.abs(vis), '.', ms=3, color=ant_color(other))
+                ax_phase.plot(x, np.degrees(np.angle(vis)), '.', ms=3, color=ant_color(other))
             ax_phase.set_ylim(-180, 180)
             ax_phase.axhline(0, color='#1a1a1a', lw=0.5, alpha=0.5)
             ax_amp.set_ylim(bottom=0)
+            for ax in (ax_amp, ax_phase):
+                ax.set_xlim(0, len(slots))
+                ax.set_xticks(ticks, labels, fontsize=7)
+                ax.grid(False, axis='x')
+                for k in range(1, len(slots)):
+                    ax.axvline(k, color='#1a1a1a', lw=0.4, alpha=0.3)
             if r == 0:
                 ax_amp.set_title(f'{sb}: amplitude (Jy)')
                 ax_phase.set_title(f'{sb}: phase (deg)')
         axes[r, 0].set_ylabel(names[row])
-    for ax in axes[-1]:
-        ax.set_xlabel(ut_label(t0))
+    fig.supxlabel('scan and its UT start; the time between scans is left out', fontsize=9, y=0.065)
     handles = []
     for i, name in enumerate(names):
         handles.append(plt.Line2D([], [], marker='o', ls='', color=ant_color(i), label=name))
     fig.legend(handles=handles, ncol=len(names), loc='lower center', fontsize=8, frameon=False, title='other antenna')
     fig.suptitle(title or 'Corrected visibilities', y=0.995)
-    fig.tight_layout(rect=(0, 0.04, 1, 0.975))
+    fig.tight_layout(rect=(0, 0.07, 1, 0.975))
     fig.savefig(out, dpi=150)
     plt.close(fig)
     return out
@@ -95,37 +135,54 @@ def calibrator_vis(paths, out, title=None, t0=None):
 
 def amp_vs_uvdist(splits, out, title=None):
     """Amplitude against uv distance for the amplitude calibrators, a panel
-    per (field, subband) in ``splits`` = [(field, subband, path)]: one point
-    per baseline and scan, each baseline labelled once."""
+    per field with its subbands in their colours on one pair of axes;
+    ``splits`` = [(field, subband, path)]. One point per baseline and scan;
+    each baseline is named once, at its longest spacing."""
     plt = mpl()
-    n = len(splits)
+    by_field = {}
+    for field, sb, path in splits:
+        by_field.setdefault(field, []).append((sb, path))
+    n = len(by_field)
     ncol = min(n, 4)
     nrow = int(np.ceil(n / ncol))
-    fig, axes = plt.subplots(nrow, ncol, figsize=(3.4 * ncol, 2.9 * nrow + 0.8), squeeze=False)
+    fig, axes = plt.subplots(nrow, ncol, figsize=(3.6 * ncol, 3.0 * nrow + 1.0), squeeze=False)
     for ax in axes.flat[n:]:
         ax.axis('off')
-    for ax, (field, sb, path) in zip(axes.flat, splits):
-        d = _split_vis(path)
-        names = d['names']
-        color = LOWER if sb == 'lower' else UPPER
-        for a, b in sorted(set(zip(d['a1'].tolist(), d['a2'].tolist()))):
-            xs, ys = [], []
-            for scan in sorted(set(d['scan'].tolist())):
-                m = (d['a1'] == a) & (d['a2'] == b) & (d['scan'] == scan) & np.isfinite(d['vis'])
-                if m.any():
-                    xs.append(d['uvdist'][m].mean() / 1e6)
-                    ys.append(np.abs(d['vis'][m].mean()))
-            if xs:
-                ax.plot(xs, ys, 'o', ms=3, color=color)
+    colors = {'lower': LOWER, 'upper': UPPER}
+    seen = []
+    for ax, field in zip(axes.flat, by_field):
+        longest = {}       # baseline -> its point farthest out, over the subbands
+        for sb, path in by_field[field]:
+            if sb not in seen:
+                seen.append(sb)
+            d = _split_vis(path)
+            names = d['names']
+            for a, b in sorted(set(zip(d['a1'].tolist(), d['a2'].tolist()))):
+                xs, ys = [], []
+                for scan in sorted(set(d['scan'].tolist())):
+                    m = (d['a1'] == a) & (d['a2'] == b) & (d['scan'] == scan) & np.isfinite(d['vis'])
+                    if m.any():
+                        xs.append(d['uvdist'][m].mean() / 1e6)
+                        ys.append(np.abs(d['vis'][m].mean()))
+                if not xs:
+                    continue
+                ax.plot(xs, ys, 'o', ms=3, color=colors.get(sb, '#444444'))
                 k = int(np.argmax(xs))
-                ax.annotate(f'{names[a]}-{names[b]}', (xs[k], ys[k]), xytext=(3, 0),
-                            textcoords='offset points', fontsize=5, va='center')
-        ax.set_title(f'{field} {sb}', fontsize=9)
+                name = f'{names[a]}-{names[b]}'
+                if name not in longest or xs[k] > longest[name][0]:
+                    longest[name] = (xs[k], ys[k])
+        for name, (x, y) in longest.items():
+            ax.annotate(name, (x, y), xytext=(3, 0), textcoords='offset points', fontsize=5, va='center')
+        ax.set_title(field, fontsize=9)
         ax.set_xlabel('uv distance (Mλ)')
         ax.set_ylabel('amplitude (Jy)')
         ax.set_ylim(bottom=0)
+    handles = []
+    for sb in seen:
+        handles.append(plt.Line2D([], [], marker='o', ls='', color=colors.get(sb, '#444444'), label=sb))
+    fig.legend(handles=handles, ncol=len(handles), loc='lower center', fontsize=8, frameon=False)
     fig.suptitle(title or 'Amplitude calibrators: vector-averaged amplitude per baseline and scan', y=0.995)
-    fig.tight_layout(rect=(0, 0, 1, 0.97))
+    fig.tight_layout(rect=(0, 0.6 / (3.0 * nrow + 1.0), 1, 0.97))
     fig.savefig(out, dpi=150)
     plt.close(fig)
     return out

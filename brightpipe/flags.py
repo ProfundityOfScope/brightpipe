@@ -36,8 +36,9 @@ def restore_flags(vis, version):
     ctasks.flagmanager(vis=vis, mode='restore', versionname=version)
 
 def flag_summary(vis: str) -> dict:
-    """Current flag fractions for the whole MS"""
-    s = ctasks.flagdata(vis=vis, mode='summary')
+    """Current flag fractions of the cross-correlations of the whole MS (the
+    splits and images hold nothing else)"""
+    s = ctasks.flagdata(vis=vis, mode='summary', antenna='*&*')
     return {
         'total': float(s['flagged']/s['total']),
         'antenna': {str(k): float(v['flagged']/v['total'])

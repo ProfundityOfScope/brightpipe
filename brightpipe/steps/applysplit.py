@@ -36,8 +36,7 @@ def run(ctx):
     flags.write_flag_report(ctx, 'applycal')
 
     # --- Flag corrected data, fairly conservatively. No flag extension: it
-    # would flag a whole scan once half of it is, and the nearest-interpolated
-    # fringe fit flags exactly half a scan when one bracketing solution failed.
+    # would flag a whole scan once half of it is.
     ctasks.flagdata(
         vis=vis,
         mode='rflag',
@@ -110,7 +109,7 @@ def run(ctx):
 
     ctx.save()
     plots.make_all(ctx, which=['flags_by_stage', 'flags_vs_time', 'flags_by_scan', 'vis_cal',
-                               'amp_uvdist', 'field_matrix', 'weights'], flag_stage='rflag')
+                               'amp_uvdist', 'field_matrix', 'weights', 'sky_map'], flag_stage='rflag')
 
 
 def _noise_stats(vis):
