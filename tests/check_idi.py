@@ -17,7 +17,7 @@ from astropy.time import Time
 from brightpipe import idi
 from brightpipe.context import PipelineContext
 from brightpipe.config import Config
-from brightpipe.steps import prepwork, importdata
+from brightpipe.steps import prepwork
 
 
 def check(cond, msg):

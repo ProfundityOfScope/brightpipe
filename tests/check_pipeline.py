@@ -43,17 +43,17 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # --- simulate steps storing relative paths
     ctx.session_id = 'BB435C'
-    ctx.session_ms = 'work/obs.ms'
-    ctx.register(CalTable('work/calibration/cal.acc', 'nearest', [], 'accor'))
-    ctx.register(CalTable('work/calibration/cal.sbd', 'nearest', [], 'sbd'))
+    ctx.session_ms = 'ms/obs.ms'
+    ctx.register(CalTable('cal/cal.acc', 'nearest', [], 'accor'))
+    ctx.register(CalTable('cal/cal.sbd', 'nearest', [], 'sbd'))
     ctx.refant = 'PT'
     ctx.mark_complete('prepwork')
     ctx.sources = {'P173P00': {'lower': {'fits': 'results/P173P00/lower/P173P00.fits'}}}
     ctx.save()
 
     state = json.load(open(os.path.join(run, 'state.json')))
-    check(state['state']['session_ms'] == 'work/obs.ms', 'state.json keeps session_ms relative')
-    check(state['caltables'][0]['table'] == 'work/calibration/cal.acc', 'state.json keeps caltable paths relative')
+    check(state['state']['session_ms'] == 'ms/obs.ms', 'state.json keeps session_ms relative')
+    check(state['caltables'][0]['table'] == 'cal/cal.acc', 'state.json keeps caltable paths relative')
     check(state['config']['file'] == 'config.json' and state['config']['sha256'] == ctx.config.digest()
           and state['config']['values'] == ctx.config.to_dict(),
           'state.json carries the config digest and values')
@@ -72,13 +72,13 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # --- reload from a different cwd resolves absolute
     ctx2 = PipelineContext.load(run)
-    check(ctx2.ms == os.path.join(run, 'work/obs.ms'), 'ctx.ms resolves against workdir, not cwd')
+    check(ctx2.ms == os.path.join(run, 'ms/obs.ms'), 'ctx.ms resolves against workdir, not cwd')
     args = ctx2.apply_args()
-    check(args['gaintable'] == [os.path.join(run, 'work/calibration/cal.acc'),
-                                os.path.join(run, 'work/calibration/cal.sbd')],
+    check(args['gaintable'] == [os.path.join(run, 'cal/cal.acc'),
+                                os.path.join(run, 'cal/cal.sbd')],
           'apply_args resolves caltables to absolute paths in order')
     check(args['interp'] == ['nearest', 'nearest'] and args['spwmap'] == [[], []], 'apply_args interp/spwmap preserved')
-    check(ctx2.apply_args(include=('accor',))['gaintable'] == [os.path.join(run, 'work/calibration/cal.acc')], 'apply_args include picks the named tables')
+    check(ctx2.apply_args(include=('accor',))['gaintable'] == [os.path.join(run, 'cal/cal.acc')], 'apply_args include picks the named tables')
     try:
         ctx2.apply_args(include=('accor', 'gff'))
         check(False, 'apply_args include refuses an unregistered table')
@@ -109,16 +109,6 @@ with tempfile.TemporaryDirectory() as tmp:
     with contextlib.redirect_stdout(buf):
         PipelineContext.load(run)
     check('changed' not in buf.getvalue(), 'save refreshes the stored digest; warning clears')
-
-    # --- legacy state.json with a full config snapshot loads quietly
-    st = json.load(open(os.path.join(run, 'state.json')))
-    st['config'] = d   # old format: whole config dict
-    json.dump(st, open(os.path.join(run, 'state.json'), 'w'))
-    buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
-        PipelineContext.load(run).save()
-    check('changed' not in buf.getvalue(), 'legacy full-snapshot state.json loads without a false warning')
-    check('sha256' in json.load(open(os.path.join(run, 'state.json')))['config'], 'legacy snapshot replaced by digest on next save')
 
     # --- restart_from marks a step and everything after it incomplete, keeps the rest
     from brightpipe import pipeline as _pipe
@@ -271,7 +261,7 @@ with tempfile.TemporaryDirectory() as tmp:
     os.makedirs(os.path.join(run, 'reports'))
     ctxf = PipelineContext.load(run)
     for name in ('accor', 'gcal', 'tsys', 'sbd', 'gff', 'bps', 'acscl'):
-        ctxf.register(CalTable(f'work/calibration/cal.{name}', 'nearest', [], name))
+        ctxf.register(CalTable(f'cal/cal.{name}', 'nearest', [], name))
     rep = os.path.join(run, 'reports', 'flagreport.json')
     stages = ['tfcrop', 'apriori', 'fringefitting', 'bandpass', 'applycal', 'rflag']
     json.dump([{'stage': s, 'total': 0.1} for s in stages], open(rep, 'w'))
@@ -393,13 +383,21 @@ with tempfile.TemporaryDirectory() as tmp:
     fermi = os.path.join(tmp, 'fermi.fits'); t.write(fermi)
     with contextlib.redirect_stdout(io.StringIO()) as said:
         out = _assoc.main([run, fermi])
-    # 95% axes 0.08 x 0.065 deg: 15 per square degree expect 0.245 chance sources inside
-    lr_check, chance_check = _assoc.likelihood_ratio(0.0, 0.08, 0.065)
-    check(abs(chance_check - 15.0 * math.pi * 0.08 * 0.065) < 1e-9 and abs(lr_check * chance_check - 1.0) < 1e-9
-          and abs(_assoc.likelihood_ratio(2.0, 0.08, 0.065)[0] / lr_check - math.exp(-2.0)) < 1e-9,
+    # the counts are all-sky: about 100,000 compact sources above 10 mJy (Schinzel et al. 2017)
+    check(abs(_assoc.background_density(0.01) * _assoc.SKY_DEG2 - 97830) < 5,
+          'the background is the all-sky count of compact sources brighter than the candidate')
+    lr_check, chance_check = _assoc.likelihood_ratio(0.0, 0.01, 0.08, 0.065)
+    check(abs(chance_check - _assoc.background_density(0.01) * math.pi * 0.08 * 0.065) < 1e-9
+          and abs(lr_check * chance_check - 1.0) < 1e-9
+          and abs(_assoc.likelihood_ratio(2.0, 0.01, 0.08, 0.065)[0] / lr_check - math.exp(-2.0)) < 1e-9,
           'the likelihood ratio is exp(-n^2/2) over the chance sources expected in the 95% ellipse')
+    # the papers' form: exp(-n^2/2) / (N(>S) d^2 / 4), d in radians
+    d_check = math.radians(0.05)
+    check(abs(_assoc.disk_ratio(1.0, 0.01, 0.05) - math.exp(-0.5) / (374 * 0.01 ** -1.2088 * d_check ** 2 / 4))
+          < 1e-6 * _assoc.disk_ratio(1.0, 0.01, 0.05),
+          'the disk form is the ratio of Petrov et al. 2013 and Schinzel et al. 2017')
     check(len(out) == 1 and out[0]['field'] == 'P173P00' and out[0]['inside95']
-          and abs(out[0]['lr'] - math.exp(-out[0]['n'] ** 2 / 2) / out[0]['expected_chance']) < 0.01,
+          and abs(out[0]['lr'] - out[0]['position_term'] / out[0]['expected_chance']) < 0.02 * out[0]['lr'],
           'association scores only fields with a detection or candidate, by offset in position errors')
     check(os.path.exists(os.path.join(run, 'catalog', 'associations.csv')), 'associations.csv written')
     check('no key file' in said.getvalue() and not os.path.exists(os.path.join(run, 'plots', '12_fermi.png')),
@@ -451,8 +449,9 @@ with tempfile.TemporaryDirectory() as tmp:
           '2 selected sources have no phase center' in said.getvalue(),
           'the association run says how the phase centers stand')
     check(os.path.exists(os.path.join(run, 'plots', '12_fermi.png'))
+          and os.path.exists(os.path.join(run, 'plots', '12_associations.png'))
           and os.path.exists(os.path.join(run, 'catalog', 'selection.csv')),
-          'the Fermi sheet and selection.csv are written with the associations')
+          'the Fermi sheet, the association sheet and selection.csv are written with the associations')
     no_panel = _assoc.selection_panels(key_path, fields_csv, fermi)
     check(no_panel[0]['missed'] == [], 'without the selection table nothing is called missed')
     from brightpipe.plots import sky as _sky

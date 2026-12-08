@@ -198,7 +198,6 @@ def check_tables(report, tsys_missing_ok=()):
     antenna that has data."""
     problems = []
     ok = {str(a).strip().upper() for a in tsys_missing_ok}
-    ants = list(report['antennas'].values())
     ts = report.get('tsys')
     if ts is None:
         problems.append('no SYSTEM_TEMPERATURE table (append the Tsys ANTAB to the file by hand)')

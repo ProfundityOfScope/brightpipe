@@ -88,7 +88,9 @@ def write_flag_report(ctx, stage, vis=None):
     _write_flag_history(path, history)
 
 def probe_cal_flags(ctx, stage):
-    """Useful when you want to see what flags would come from a caltable"""
+    """Report, as flag stage ``stage``, what the registered caltables would
+    flag: apply them flag-only, write the report entry, then put the flags
+    back as they were."""
     vis = ctx.ms
 
     # Checkpoint the flag-state, apply flags only, report, put it all back
@@ -102,6 +104,7 @@ def probe_cal_flags(ctx, stage):
         ctasks.flagmanager(vis=vis, mode='delete', versionname='pre_probe')
 
 def flag_fraction(vis):
-    """Fraction of data flagged in vis"""
+    """Fraction of all data in ``vis`` that is flagged; -1 when flagdata
+    returns no summary"""
     s = ctasks.flagdata(vis=vis, mode='summary')
     return float(s['flagged'] / s['total']) if s else -1.0

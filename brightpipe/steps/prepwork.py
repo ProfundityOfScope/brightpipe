@@ -4,9 +4,9 @@ Check the inputs, then stage them.
 Order: which idifits files are there; is there a ``<exp>_mpc.key`` (stop if
 not); are the idifits files whole, one session with Tsys and gain-curve
 entries for every antenna, and does the key explain every source they carry
-(stop if not); only then move everything into the working directories, keep
-the parsed key as ``ctx.fields`` and write the reports. Nothing here touches
-the contents of any file.
+(stop if not); only then move the files into input/, keep the parsed key as
+``ctx.fields`` and write the reports. Nothing here touches the contents of
+any file.
 """
 
 REQUIRES = ()   # steps that must be complete before this one runs

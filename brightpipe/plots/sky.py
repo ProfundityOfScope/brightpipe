@@ -1,7 +1,8 @@
 """
-The session on the sky: the science targets and the calibrators they take
-their fringe-fit solutions from, colored by flagged fraction, with the
-Galactic plane drawn in.
+The session on the sky: the map of the science targets and the calibrators
+they take their fringe-fit solutions from, and the two sheets the association
+draws, the phase centers in their Fermi ellipses and the likelihood ratio of
+each detection term by term.
 """
 
 import re
@@ -478,6 +479,143 @@ def fermi_sheet(panels, out, circle_arcmin, with_selected=False, title=None):
     fig.canvas.draw()                 # the panels take their final shape before the names are placed
     for ax, names, marks, pushes in to_name:
         place_names(ax, names, marks, size=6, push=pushes)
+    fig.savefig(out, dpi=110)
+    plt.close(fig)
+    return out
+
+
+RATIO_LINES = (0.1, 1.0, 10.0, 100.0)      # likelihood ratios drawn as diagonals in the terms panel
+
+
+def association_sheet(rows, panels, out, sigma_per_95, title=None):
+    """One panel per scored field, best likelihood ratio first: the field in
+    its Fermi 95% ellipse with the 1 sigma ellipse, and under it the terms of
+    its ratio and the ratio by the older approach. A last panel puts every
+    field on the two terms, where equal ratios are diagonals. ``rows`` come
+    from ``association.associate``, ``panels`` from ``association.selection_panels``."""
+    by_fermi = {}
+    for panel in panels:
+        by_fermi[panel['name']] = panel
+    shown = []
+    for row in rows:
+        panel = by_fermi.get(row['fermi'])
+        if panel is None or panel['conf95'] is None or row['lr'] is None:
+            continue
+        for center in panel['centers']:
+            if center['name'] == row['field']:
+                shown.append((row, panel, center))
+    if not shown:
+        return None
+    shown.sort(key=lambda item: -item[0]['lr'])
+    plt = mpl()
+    from matplotlib.patches import Ellipse
+    from matplotlib.lines import Line2D
+    ncol = 4
+    nrow = int(np.ceil((len(shown) + 1) / ncol))
+    sky_in, text_in, top_in, bottom_in = 3.3, 1.05, 0.75, 1.45
+    height = (sky_in + text_in) * nrow + top_in + bottom_in
+    fig, axes = plt.subplots(2 * nrow, ncol, figsize=(3.6 * ncol, height), squeeze=False,
+                             gridspec_kw={'height_ratios': [sky_in, text_in] * nrow})
+    fig.subplots_adjust(left=0.05, right=0.98, top=1 - top_in / height, bottom=bottom_in / height,
+                        hspace=0.16, wspace=0.28)
+    for ax in axes.ravel():
+        ax.set_axis_off()
+    for k, (row, panel, center) in enumerate(shown):
+        ax = axes[2 * (k // ncol), k % ncol]
+        notes = axes[2 * (k // ncol) + 1, k % ncol]
+        ax.set_axis_on()
+        ax.grid(False)
+        major, minor, pa = panel['conf95'][0] * 60, panel['conf95'][1] * 60, panel['conf95'][2]
+        ax.add_patch(Ellipse((0, 0), width=2 * major, height=2 * minor, angle=90 - pa, fc=INSIDE, alpha=0.08,
+                             ec='none'))
+        ax.add_patch(Ellipse((0, 0), width=2 * major, height=2 * minor, angle=90 - pa, fill=False, ec=INK, lw=1.3))
+        ax.add_patch(Ellipse((0, 0), width=2 * major / sigma_per_95, height=2 * minor / sigma_per_95,
+                             angle=90 - pa, fill=False, ec=INK, lw=0.9, ls='--'))
+        east, north = project(center['ra'], center['dec'], panel['ra'], panel['dec'])
+        east, north = float(east) * 60, float(north) * 60
+        apart = float(np.hypot(east, north))
+        ax.plot([0, east], [0, north], color=AIM, lw=0.8, zorder=2)
+        ax.plot(0, 0, '+', color=INK, ms=9, mew=1.2, zorder=3)
+        for other in panel['centers']:
+            if other['name'] == center['name']:
+                continue
+            x, y = project(other['ra'], other['dec'], panel['ra'], panel['dec'])
+            ax.plot(float(x) * 60, float(y) * 60, ls='', marker='o', ms=4, mfc='0.72', mec='0.72', zorder=3)
+        ax.plot(east, north, ls='', zorder=5, **center_style(center))
+        class_rings(ax, east, north, row['class'])
+        reach = 1.12 * max(major, apart + 0.8)
+        ax.set_xlim(reach, -reach)        # east to the left
+        ax.set_ylim(-reach, reach)
+        ax.set_aspect('equal')
+        ax.tick_params(labelsize=6.5)
+        ax.set_title(f"{row['field']}: {row['class']}", fontsize=8.5, fontweight='bold')
+        lines = [row['fermi'],
+                 f"peak {row['peak_mjy']:.2f} mJy, {row['sep_arcmin']:.2f} arcmin from the Fermi position",
+                 f"n = {row['n']:.2f} position errors: position term {row['position_term']:.3g}",
+                 f"{row['density_deg2']:.1f} brighter per sq. deg: {row['expected_chance']:.3g} in the ellipse by chance"]
+        notes.text(0.0, 0.98, '\n'.join(lines), transform=notes.transAxes, va='top', fontsize=7.5, linespacing=1.45)
+        notes.text(0.0, 0.26, f"LR = {row['position_term']:.3g} / {row['expected_chance']:.3g} = {row['lr']:.2f}",
+                   transform=notes.transAxes, va='top', fontsize=9, fontweight='bold')
+        notes.text(0.0, 0.06, f"older approach (Schinzel et al. 2017): {row['lr_disk']:.2f}", transform=notes.transAxes,
+                   va='top', fontsize=7.5, color='0.35')
+
+    # every field on its two terms
+    k = len(shown)
+    ax = axes[2 * (k // ncol), k % ncol]
+    notes = axes[2 * (k // ncol) + 1, k % ncol]
+    ax.set_axis_on()
+    chance = [item[0]['expected_chance'] for item in shown]
+    term = [max(item[0]['position_term'], 1e-6) for item in shown]
+    x_lo, x_hi = min(chance) / 2.5, max(chance) * 2.5
+    y_lo, y_hi = min(term) / 2.5, 1.6
+    ax.set_xscale('log')
+    ax.set_yscale('log')
+    ax.set_xlim(x_lo, x_hi)
+    ax.set_ylim(y_lo, y_hi)
+    for ratio in RATIO_LINES:
+        ax.plot([x_lo, x_hi], [ratio * x_lo, ratio * x_hi], color='0.6', lw=0.8, zorder=1)
+        x_end = min(x_hi, y_hi / ratio) / 1.15
+        if x_end > x_lo and ratio * x_end > y_lo:
+            ax.annotate(f'LR = {ratio:g}', (x_end, ratio * x_end), xytext=(-2, -3), textcoords='offset points',
+                        ha='right', va='top', fontsize=6.5, color='0.4')
+    names, marks, pushes = [], [], []
+    for row, panel, center in shown:
+        ax.plot(row['expected_chance'], max(row['position_term'], 1e-6), ls='', zorder=5, **center_style(center))
+        class_rings(ax, row['expected_chance'], max(row['position_term'], 1e-6), row['class'])
+        names.append((row['field'], row['expected_chance'], max(row['position_term'], 1e-6)))
+        marks.append((row['expected_chance'], max(row['position_term'], 1e-6)))
+        pushes.append(RING_PUSH[row['class']])
+    ax.set_xlabel('chance sources expected in the 95% ellipse', fontsize=7.5)
+    ax.set_ylabel('position term exp(-n^2/2)', fontsize=7.5)
+    ax.tick_params(labelsize=6.5)
+    ax.set_title('The two terms of every ratio', fontsize=8.5, fontweight='bold')
+    notes.text(0.0, 0.6, 'LR = position term / chance sources.\nUp is closer to the Fermi position,\n'
+               'left is a brighter and so rarer source.', transform=notes.transAxes, va='top', fontsize=7.5,
+               linespacing=1.45)
+
+    handles = [
+        Line2D([], [], color=INK, lw=1.3, label='Fermi 95% ellipse: chance sources are counted in it'),
+        Line2D([], [], color=INK, lw=0.9, ls='--', label='1 sigma ellipse: the position error that n is measured in'),
+        Line2D([], [], ls='', marker='+', ms=9, mew=1.2, color=INK, label='Fermi position'),
+        Line2D([], [], ls='', marker='o', ms=8, mec=INSIDE, mfc=INSIDE, label='field inside its 95% ellipse'),
+        Line2D([], [], ls='', marker='s', ms=8, mec=OUTSIDE, mfc=OUTSIDE, label='field outside its 95% ellipse'),
+        Line2D([], [], ls='', marker='o', ms=4, mec='0.72', mfc='0.72', label='other phase centers of the Fermi source'),
+    ]
+    texts = []
+    for handle in handles:
+        texts.append(handle.get_label())
+    for kind in FOUND:
+        handles.append(class_rings(axes[0, 0], [], [], kind))
+        texts.append(kind)
+    fig.legend(handles, texts, loc='lower center', ncol=3, frameon=False, fontsize=8.5, labelspacing=0.9,
+               bbox_to_anchor=(0.5, 0.28 / height))
+    fig.text(0.5, 0.12 / height, 'Background: counts of compact sources fitted between 0.18 and 5 Jy at 8 GHz '
+             '(Schinzel et al. 2017) and extrapolated to these fluxes. Panels in arcmin from the Fermi position, '
+             'east to the left.', ha='center', va='bottom', fontsize=7.5, color='0.35')
+    fig.suptitle(title or 'The likelihood ratio of each detection, term by term', fontsize=11,
+                 y=1 - 0.2 / height)
+    fig.canvas.draw()                 # the panels take their final shape before the names are placed
+    place_names(ax, names, marks, size=6.5, push=pushes)
     fig.savefig(out, dpi=110)
     plt.close(fig)
     return out
