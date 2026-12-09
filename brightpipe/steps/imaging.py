@@ -47,16 +47,11 @@ DETECT_SNR = 6.0                # the one detection threshold: the brightest pix
 MATCH_MAJORS = 3.0              # the match ellipse around a detection: this many beam major axes along
 MATCH_MINORS = 3.0              # the beam and this many minor axes across it (a peak can sit a comb tooth along)
 MATCH_SNR = DETECT_SNR          # what the other band needs inside the ellipse: the same 6 sigma (Seth, 2026-12-09)
-# FOR THE PAPER, the detection rule in a sentence or two (pick one, Seth has not chosen yet):
-#   a. "In each band we take the brightest pixel of the search box and call it a detection if
-#      it reaches 6 sigma. A detection is dual-band if the other band also reaches 6 sigma
-#      within three beam widths of it."
-#   b. "A source is detected when the brightest pixel of either band reaches 6 sigma. If the
-#      other band also reaches 6 sigma at that position, to within three beam widths, it is a
-#      dual-band detection; otherwise it is a single-band detection."
-#   c. "We apply one threshold, 6 sigma, twice: once to find a source in either band, and once
-#      to confirm it at the same position in the other band."
-# "Three beam widths" and "the same position" both mean the match ellipse: semi-axes of three
+# FOR THE PAPER, the detection rule (Seth's choice of wording, 2026-12-09):
+#   "A source is detected when the brightest pixel of either band reaches 6 sigma. If the
+#   other band also reaches 6 sigma at that position, to within three beam widths, it is a
+#   dual-band detection; otherwise it is a single-band detection."
+# "That position, to within three beam widths" means the match ellipse: semi-axes of three
 # times the major and minor FWHM of the larger of the two beams, centered on the detection.
 # A sentence the paper needs beside it: the other band is searched after its own brightest source
 # has been removed, so that source's sidelobes cannot pass for a second one; and a field can hold

@@ -245,13 +245,15 @@ def detections_sheet(rows, out, classes, title=None, match=None):
 
 
 LABEL_GAP = 0.065        # least distance between two labels of 11_peak_positions, in half-widths of the plot
+MAX_LABELS = 12          # with more fields found than this, 11_peak_positions names none of them
 
 
 def peak_positions(points, out, title=None):
     """Where the brightest pixel of every science image falls in its search
     box: noise peaks land anywhere, so a crowd at the center or along an edge
     is an artifact. ``points`` = [(field, subband, east mas, north mas, snr,
-    class, box half-width arcsec)]; fields with a detection are filled and named."""
+    class, box half-width arcsec)]; fields with a detection are filled, and
+    named while there are few enough of them for the names to fit."""
     if not points:
         return None
     plt = mpl()
@@ -270,6 +272,7 @@ def peak_positions(points, out, title=None):
     edge = boxes[-1] * 1.08
     # labels from the top down, each at least a line below the one before, a thin line to its point
     order = sorted(named, key=lambda name: -named[name][0][1])
+    labels = []
     last = None
     for field in order:
         spots = named[field]
@@ -279,8 +282,13 @@ def peak_positions(points, out, title=None):
         if last is not None and y > last - LABEL_GAP * edge:
             y = last - LABEL_GAP * edge
         last = y
-        ax.annotate(f'{field}: {snrs} sigma', (east, north), xytext=(east - 0.07 * edge, y), textcoords='data',
-                    fontsize=7, va='center', arrowprops={'arrowstyle': '-', 'lw': 0.5, 'color': '#888888'})
+        labels.append((f'{field}: {snrs} sigma', east, north, y))
+    # too many names stack up and run off the plot: then none is drawn, 11_detections has them all
+    fits = len(labels) <= MAX_LABELS and (last is None or last > -edge)
+    if fits:
+        for text, east, north, y in labels:
+            ax.annotate(text, (east, north), xytext=(east - 0.07 * edge, y), textcoords='data',
+                        fontsize=7, va='center', arrowprops={'arrowstyle': '-', 'lw': 0.5, 'color': '#888888'})
     ax.plot(0, 0, '+', color='#1a1a1a', ms=10, mew=0.8)
     ax.set_xlim(edge, -edge)
     ax.set_ylim(-edge, edge)
@@ -289,7 +297,8 @@ def peak_positions(points, out, title=None):
     ax.set_ylabel('arcsec north')
     handles = [plt.Line2D([], [], marker='o', ls='', color=LOWER, mfc='none', label='lower'),
                plt.Line2D([], [], marker='o', ls='', color=UPPER, mfc='none', label='upper'),
-               plt.Line2D([], [], marker='o', ls='', color='#444444', label='field with a detection or candidate'),
+               plt.Line2D([], [], marker='o', ls='', color='#444444',
+                          label=f'field with a detection or candidate ({len(named)})'),
                plt.Line2D([], [], color='#1a1a1a', lw=0.8, ls='--', alpha=0.6,
                           label=f'search box, {boxes[0]:g}" to {boxes[-1]:g}" half-width')]
     ax.legend(handles=handles, frameon=False, fontsize=7, loc='upper center', bbox_to_anchor=(0.5, -0.1), ncol=2)
