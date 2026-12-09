@@ -548,7 +548,10 @@ def association_sheet(rows, panels, out, sigma_per_95, title=None):
         ax.set_ylim(-reach, reach)
         ax.set_aspect('equal')
         ax.tick_params(labelsize=6.5)
-        ax.set_title(f"{row['field']}: {row['class']}", fontsize=8.5, fontweight='bold')
+        name = row['field']
+        if row.get('source', 1) > 1:          # the second source of its field
+            name += f" ({row['source']})"
+        ax.set_title(f"{name}: {row['class']}", fontsize=8.5, fontweight='bold')
         lines = [row['fermi'],
                  f"peak {row['peak_mjy']:.2f} mJy, {row['sep_arcmin']:.2f} arcmin from the Fermi position",
                  f"n = {row['n']:.2f} position errors: position term {row['position_term']:.3g}",

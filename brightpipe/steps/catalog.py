@@ -1,21 +1,19 @@
 """
 The session's tables from the imaged splits: one row per science split
-(PyBDSF components where imaging found a peak of CLEAN_SNR or better, the
-limit otherwise), the two subbands paired per field with a class, candidates
+(PyBDSF components where imaging cleaned something, the limit otherwise),
+one row per source with its class and its two subbands (a field has one
+source, sometimes two, or none: then one row for the field), candidates
 clustered across pointings, a calibrator quality table, a printed table of
 every image, and the summary plots. PyBDSF is optional; without it the rows
 carry imaging's numbers.
 """
 
 REQUIRES = ('imaging',)   # steps that must be complete first
-DETECT_SNR = 6.0          # the one detection threshold, in either band
 NOISE_CEILING_SNR = 6.22  # the deepest negative peak among the images of fields without a dual-band detection.
                           # BB435O alone (2026-12-08): replace with the value over all sessions. Every run
                           # prints the session's own measurement (session_ceiling) beside it.
-MATCH_MAJORS = 3.0        # "same position" in two bands: inside an ellipse this many beam major axes along
-MATCH_MINORS = 3.0        # the beam and this many minor axes across it (a peak can sit a comb tooth along)
 CLUSTER_ARCSEC = 1.0      # phase centers closer than this are one candidate
-LIMIT_SIGMA = 6.0         # flux limit of a band with nothing at the position: the detection threshold
+LIMIT_SIGMA = 6.0         # flux limit of a band with nothing counted at the position: the detection threshold
 FIT_BOX_MAJORS = 2        # half-size of the PyBDSF box around the peak, in beam major axes (the restored blob)
 THRESH_PIX = 5.0          # PyBDSF pixel and island thresholds, in the fixed rms
 THRESH_ISL = 3.0
@@ -31,21 +29,22 @@ except ImportError:       # optional
     bdsf = None
 
 from .. import layout, plots
-from .imaging import CLEAN_SNR
-from ..classes import DUAL, SINGLE, CANDIDATE, NONE, NO_DATA, FOUND
+from .imaging import CLEAN_SNR, DETECT_SNR, MATCH_MAJORS, MATCH_MINORS, MATCH_SNR
+from .imaging import beam_offsets, larger_beam, band_offset
+from ..classes import DUAL, SINGLE, CANDIDATE, NONE, NO_DATA, FOUND, better
 
 SPLIT_COLUMNS = [
     'session', 'field', 'subband', 'freq_hz', 'pc_ra', 'pc_dec', 'n_ant', 'flagged',
     'rms', 'rms_pred', 'peak', 'peak_snr', 'neg_peak_snr', 'peak_ra', 'peak_dec',
-    'offset_mas', 'detected', 'flux_limit', 'n_src', 'src_idx', 'ra', 'dec', 'ra_err',
+    'offset_mas', 'detected', 'flux_limit', 'source', 'fitted_at', 'n_src', 'src_idx', 'ra', 'dec', 'ra_err',
     'dec_err', 'fit_peak', 'fit_peak_err', 'total', 'total_err', 'deconv_maj',
     'deconv_min', 'deconv_pa', 'note']
 FIELD_COLUMNS = [
-    'session', 'field', 'pointing', 'vlass', 'candidate_id', 'is_primary', 'class',
+    'session', 'field', 'source', 'pointing', 'vlass', 'candidate_id', 'is_primary', 'class',
     'pc_ra', 'pc_dec', 'ra', 'dec', 'offset_mas', 'pos_err_mas', 'beam_pa',
     'lower_peak_snr', 'lower_rms', 'lower_peak', 'lower_flux', 'lower_flux_err',
     'upper_peak_snr', 'upper_rms', 'upper_peak', 'upper_flux', 'upper_flux_err',
-    'alpha', 'alpha_err', 'alpha_note', 'sep_majors', 'sep_minors', 'bands_agree',
+    'alpha', 'alpha_err', 'alpha_note', 'home', 'match_snr', 'match_neg_snr', 'sep_majors', 'sep_minors',
     'lower_n_ant', 'upper_n_ant', 'note']
 CAL_COLUMNS = [
     'session', 'field', 'subband', 'role', 'n_ant', 'flagged', 'flux_center', 'flux_model',
@@ -55,17 +54,19 @@ CAL_COLUMNS = [
 def run(ctx):
     suffix = '.subset' if ctx.field_subset else ''
     os.makedirs(ctx.path(layout.CATALOG), exist_ok=True)
+    check_sources(ctx)
     split_rows = []
     field_rows = []
     for field, subbands in ctx.sources.items():
         if not ctx.is_science(field) or not ctx.wanted(field):
             continue
+        sources = ctx.detections[field]
         fits = {}
         for subband, src in subbands.items():
-            rows = split_rows_for(ctx, src)
+            rows = split_rows_for(ctx, src, sources)
             split_rows.extend(rows)
             fits[subband] = rows
-        field_rows.append(field_row(ctx, field, subbands, fits))
+        field_rows.extend(field_rows_for(ctx, field, subbands, sources, fits))
     cluster(ctx, field_rows)
     cal_rows = calibrator_rows(ctx)
 
@@ -78,15 +79,52 @@ def run(ctx):
         ctx.noise_ceiling = session_ceiling(ctx, field_rows)
     ctx.save()
     classes = {}
+    fields = set()
+    doubles = []
     for row in field_rows:
         classes[row['class']] = classes.get(row['class'], 0) + 1
-    print(f"[catalog] {len(field_rows)} science fields: "
+        fields.add(row['field'])
+        if row['source'] == 2:
+            doubles.append(row['field'])
+    print(f"[catalog] {len(fields)} science fields: "
           + ', '.join(f'{n} {c}' for c, n in sorted(classes.items()))
           + f"; {len(split_rows)} split rows, {len(cal_rows)} calibrator rows -> {layout.CATALOG}/")
+    if doubles:
+        print(f"[catalog] two sources in {len(doubles)} field(s), worth a look by eye: {', '.join(doubles)}")
     measured = session_ceiling(ctx, field_rows)
     if measured:
         print(f"[catalog] noise ceiling in use {NOISE_CEILING_SNR} sigma; this session measures {measured['snr']} "
               f"({measured['field']} {measured['subband']}, {measured['images']} images)")
+    chance = ellipse_control(field_rows)
+    if chance:
+        print(f"[catalog] inside the match ellipse the other band counts from {MATCH_SNR:g} sigma; around the noise "
+              f"peaks of {chance['fields']} fields without a detection it reaches {chance['snr']} at most ({chance['field']})")
+
+
+def check_sources(ctx):
+    """Raise when a science field was imaged before imaging searched both
+    bands for sources: the catalog is built from that search"""
+    for field in ctx.sources:
+        if ctx.is_science(field) and ctx.wanted(field) and field not in (ctx.detections or {}):
+            raise RuntimeError(f'[catalog] {field} was imaged before the two-band source search existed; '
+                               f'rerun with -f imaging')
+
+
+def ellipse_control(field_rows):
+    """The chance rate of the look inside the match ellipse, measured: in the
+    fields without a detection the ellipse sits around a noise peak, so what
+    the other band has inside it is chance. The highest of them, in sigma."""
+    highest = None
+    searched = 0
+    for row in field_rows:
+        if row['class'] != NONE or row['match_snr'] is None:
+            continue
+        searched += 1
+        if highest is None or row['match_snr'] > highest[0]:
+            highest = (row['match_snr'], row['field'])
+    if highest is None:
+        return None
+    return {'snr': highest[0], 'field': highest[1], 'fields': searched}
 
 
 # ----------------------------------------------------------------------
@@ -99,46 +137,63 @@ def _row(columns, base, **values):
     return row
 
 
-def peak_position(src):
-    """RA, Dec (deg) of the dirty peak from its offset to the phase center"""
-    east, north = src['peak_offset_mas']
+def peak_position(src, offset_mas):
+    """RA, Dec (deg) of a pixel of a split from its offset (mas east, north)
+    to the phase center"""
+    east, north = offset_mas
     dec = src['dec'] + north / 3.6e6
     ra = src['ra'] + east / 3.6e6 / np.cos(np.radians(src['dec']))
     return float(ra % 360), float(dec)
 
 
-def split_rows_for(ctx, src):
-    """The catalog rows of one science split"""
+def split_rows_for(ctx, src, sources):
+    """The catalog rows of one science split: the PyBDSF components at its
+    own brightest pixel and, when a second source was found in it inside the
+    other band's ellipse, at that pixel; one bare row when nothing was fitted"""
     base = {'session': ctx.session_code or ctx.session_id, 'field': src['field'],
             'subband': src['subband'], 'freq_hz': src['freq'], 'pc_ra': src['ra'],
             'pc_dec': src['dec'], 'n_ant': src.get('n_ant'), 'flagged': src['flagged'],
             'rms_pred': src.get('rms_natural')}
     if src.get('skipped') or src.get('peak_snr') is None:
         return [_row(SPLIT_COLUMNS, base, note=src.get('skipped') or 'not imaged')]
-    ra, dec = peak_position(src)
+    ra, dec = peak_position(src, src['peak_offset_mas'])
     base.update(rms=src['rms'], peak=src['peak'], peak_snr=src['peak_snr'],
                 neg_peak_snr=src['neg_peak_snr'], peak_ra=ra, peak_dec=dec,
                 offset_mas=src['offset_mas'], detected=src['peak_snr'] >= DETECT_SNR,
                 flux_limit=LIMIT_SIGMA * src['rms'])
-    if src['peak_snr'] < CLEAN_SNR:
-        return [_row(SPLIT_COLUMNS, base, n_src=0)]
-    return fit(ctx, src, base)
+    rows = []
+    own_of = None                 # the source this split's own peak belongs to, if any
+    for number, source in enumerate(sources, start=1):
+        seen = source['bands'].get(src['subband'])
+        if seen is None:
+            continue
+        if seen['own']:
+            own_of = number
+        elif seen.get('fits'):
+            rows.extend(fit(ctx, src, dict(base, source=number, fitted_at='ellipse'), seen['fits'],
+                            seen['pixel'], seen['cutout_blc'], f'{src["image_prefix"]}_match_srl.csv'))
+    if src.get('fits'):
+        rows = fit(ctx, src, dict(base, source=own_of, fitted_at='peak'), src['fits'], src['peak_pixel'],
+                   src['cutout_blc'], f'{src["image_prefix"]}_srl.csv') + rows
+    if not rows:                  # nothing was cleaned, so there is nothing to fit
+        rows = [_row(SPLIT_COLUMNS, base, source=own_of, n_src=0)]
+    return rows
 
 
-def fit(ctx, src, base):
-    """PyBDSF inside FIT_BOX_MAJORS beam majors of the dirty peak, rms fixed,
+def fit(ctx, src, base, fits_rel, pixel, cutout_blc, srl_rel):
+    """PyBDSF inside FIT_BOX_MAJORS beam majors of a cleaned pixel, rms fixed,
     every component the size of the restoring beam (the measured beam): the
     survey's sources are points, and a free size along the ridge is
     unconstrained"""
     field, subband = src['field'], src['subband']
     if bdsf is None:
         return [_row(SPLIT_COLUMNS, base, note='PyBDSF not installed')]
-    x = src['peak_pixel'][0] - src['cutout_blc'][0]      # the peak inside the cutout FITS
-    y = src['peak_pixel'][1] - src['cutout_blc'][1]
+    x = pixel[0] - cutout_blc[0]      # the cleaned pixel inside the cutout FITS
+    y = pixel[1] - cutout_blc[1]
     half = int(round(FIT_BOX_MAJORS * src['beam'][1] / src['cell']))
     box = (max(x - half, 0), x + half, max(y - half, 0), y + half)
     try:
-        img = bdsf.process_image(ctx.path(src['fits']), thresh_isl=THRESH_ISL, thresh_pix=THRESH_PIX,
+        img = bdsf.process_image(ctx.path(fits_rel), thresh_isl=THRESH_ISL, thresh_pix=THRESH_PIX,
                                  mean_map='zero', rms_map=False, rms_value=src['rms'],
                                  trim_box=box, fix_to_beam=True, flag_maxsize_fwhm=FLAG_MAXSIZE_FWHM,
                                  quiet=True)
@@ -150,75 +205,63 @@ def fit(ctx, src, base):
     base['n_src'] = n_src
     if n_src == 0:
         return [_row(SPLIT_COLUMNS, base, note='no PyBDSF component in the box')]
-    srl_rel = f'{src["image_prefix"]}_srl.csv'
     img.write_catalog(outfile=ctx.path(srl_rel), format='csv', catalog_type='srl', clobber=True)
-    src['srl'] = srl_rel
+    if base['fitted_at'] == 'peak':
+        src['srl'] = srl_rel
     rows = []
-    for i, s in enumerate(img.sources):
-        ra, dec = s.posn_sky_centroid
+    for i, found in enumerate(img.sources):
+        ra, dec = found.posn_sky_centroid
         rows.append(_row(SPLIT_COLUMNS, base, src_idx=i, ra=float(ra), dec=float(dec),
-                         ra_err=float(s.posn_sky_centroidE[0]), dec_err=float(s.posn_sky_centroidE[1]),
-                         fit_peak=float(s.peak_flux_max), fit_peak_err=float(s.peak_flux_maxE),
-                         total=float(s.total_flux), total_err=float(s.total_fluxE),
-                         deconv_maj=float(s.deconv_size_sky[0]), deconv_min=float(s.deconv_size_sky[1]),
-                         deconv_pa=float(s.deconv_size_sky[2])))
+                         ra_err=float(found.posn_sky_centroidE[0]), dec_err=float(found.posn_sky_centroidE[1]),
+                         fit_peak=float(found.peak_flux_max), fit_peak_err=float(found.peak_flux_maxE),
+                         total=float(found.total_flux), total_err=float(found.total_fluxE),
+                         deconv_maj=float(found.deconv_size_sky[0]), deconv_min=float(found.deconv_size_sky[1]),
+                         deconv_pa=float(found.deconv_size_sky[2])))
     return rows
 
 
 # ----------------------------------------------------------------------
-# per field
-def band_offset(a, b):
-    """How far apart two splits put their peaks along and across the larger
-    of their beams, in its major and minor axes; None when either has no peak"""
-    if not a or not b or a.get('peak_offset_mas') is None or b.get('peak_offset_mas') is None:
-        return None
-    ref = a if a['beam'][1] >= b['beam'][1] else b
-    minor, major, pa = ref['beam']
-    east = b['peak_offset_mas'][0] - a['peak_offset_mas'][0]
-    north = b['peak_offset_mas'][1] - a['peak_offset_mas'][1]
-    angle = np.radians(pa)
-    along = east * np.sin(angle) + north * np.cos(angle)
-    across = east * np.cos(angle) - north * np.sin(angle)
-    return abs(float(along)) / major, abs(float(across)) / minor
-
-
-def same_position(a, b):
-    """Peaks of two splits inside the MATCH_MAJORS by MATCH_MINORS ellipse"""
-    offset = band_offset(a, b)
-    if offset is None:
+# per source
+def counted(source, band):
+    """True when ``band`` counts toward a source: its home band, or another
+    band that reaches MATCH_SNR inside the match ellipse"""
+    seen = source['bands'].get(band)
+    if seen is None:
         return False
-    return (offset[0] / MATCH_MAJORS) ** 2 + (offset[1] / MATCH_MINORS) ** 2 <= 1.0
+    return band == source['home'] or seen['snr'] >= MATCH_SNR
 
 
-def classify(lower, upper):
-    """The class of a field from its two subbands' records. DETECT_SNR in
-    either band is needed for any of the three found classes: dual-band when
-    the other band's brightest pixel is at the same position, else
-    single-band, a detection above NOISE_CEILING_SNR and a candidate below.
-    'no data' when every subband was skipped for want of antennas."""
+def classify(source):
+    """The class of a source from imaging's record of it. DETECT_SNR in the
+    search box of its home band is needed for any of the three found
+    classes: dual-band when the other band reaches MATCH_SNR inside the
+    match ellipse around it, else single-band, a detection above
+    NOISE_CEILING_SNR and a candidate below. The rule in a sentence for the
+    paper is at imaging.DETECT_SNR."""
+    home = source['bands'][source['home']]
+    if home['snr'] < DETECT_SNR:
+        return NONE
+    for band in source['bands']:
+        if band != source['home'] and counted(source, band):
+            return DUAL
+    if home['snr'] > NOISE_CEILING_SNR:
+        return SINGLE
+    return CANDIDATE
+
+
+def unimaged_class(subbands):
+    """The class of a field where no subband was imaged: 'no data' when every
+    one was skipped for want of antennas, 'none' for a duplicate phase center"""
     present = 0
     short = 0
-    for src in (lower, upper):
+    for src in subbands.values():
         if src:
             present += 1
             if src.get('skipped') and not src.get('duplicate_of'):
                 short += 1
     if present and short == present:
         return NO_DATA
-    snr = {}
-    for name, src in (('lower', lower), ('upper', upper)):
-        snr[name] = src.get('peak_snr') if src else None
-    best = 0.0
-    for value in snr.values():
-        if value is not None and value > best:
-            best = value
-    if best < DETECT_SNR:
-        return NONE
-    if snr['lower'] is not None and snr['upper'] is not None and same_position(lower, upper):
-        return DUAL
-    if best > NOISE_CEILING_SNR:
-        return SINGLE
-    return CANDIDATE
+    return NONE
 
 
 def session_ceiling(ctx, field_rows):
@@ -246,17 +289,33 @@ def session_ceiling(ctx, field_rows):
             'in_use': NOISE_CEILING_SNR}
 
 
-def band_flux(src, rows, counterpart):
-    """(flux, error) of a split in Jy: the PyBDSF total of its brightest
-    component, else the model flux of a cleaned split, else the limit when
-    the other band fixed the position (returned as a negative error)"""
-    fitted = [r for r in rows if r.get('total') is not None]
-    if fitted:
-        best = max(fitted, key=lambda r: r['fit_peak'])
+def at_pixel(seen, src, row):
+    """True when a PyBDSF component lies within one beam (its FWHM axes) of
+    the pixel a band's measurement was taken at"""
+    ra, dec = peak_position(src, seen['offset_mas'])
+    east = (row['ra'] - ra) * np.cos(np.radians(dec)) * 3.6e6
+    north = (row['dec'] - dec) * 3.6e6
+    along, across = beam_offsets(east, north, src['beam'])
+    return along ** 2 + across ** 2 <= 1.0
+
+
+def band_flux(seen, src, rows, counterpart):
+    """(flux, error) of one band of a source in Jy: the PyBDSF total of the
+    brightest component within a beam of its pixel (the fit box is wider and
+    can hold something else), else the model flux of the clean, else the
+    limit when the other band fixed the position (returned as a negative
+    error)"""
+    best = None
+    for row in rows:
+        if row.get('total') is None or not at_pixel(seen, src, row):
+            continue
+        if best is None or row['fit_peak'] > best['fit_peak']:
+            best = row
+    if best is not None:
         return best['total'], best['total_err']
-    if src.get('flux_model') is not None:
-        return src['flux_model'], src['rms']
-    if counterpart and src.get('rms') is not None:
+    if seen.get('flux_model') is not None:
+        return seen['flux_model'], src['rms']
+    if counterpart:
         return LIMIT_SIGMA * src['rms'], -1.0
     return None, None
 
@@ -276,57 +335,79 @@ def spectral_index(lower, upper, fl, el, fu, eu):
     return round(alpha, 2), round(err, 2), ''
 
 
-def field_row(ctx, field, subbands, fits):
-    lower = subbands.get('lower')
-    upper = subbands.get('upper')
-    first = lower or upper
+def field_rows_for(ctx, field, subbands, sources, fits):
+    """The rows of one science field: one per source imaging recorded (its
+    detections, or the brightest noise peak of a field without one), or a
+    single bare row when no subband was imaged"""
     info = ctx.field_info(field) or {}
-    kind = classify(lower, upper)
-    row = _row(FIELD_COLUMNS, {'session': ctx.session_code or ctx.session_id, 'field': field,
-                               'pointing': info.get('pointing'), 'vlass': info.get('vlass'),
-                               'class': kind, 'pc_ra': first['ra'], 'pc_dec': first['dec']})
-    found = kind in FOUND
-    best = None        # the band with the highest SNR fixes the position
-    for src in (lower, upper):
-        if src and src.get('peak_snr') is not None and (best is None or src['peak_snr'] > best['peak_snr']):
-            best = src
+    first = None
     notes = []
-    for name, src in (('lower', lower), ('upper', upper)):
-        if not src:
-            continue
-        row[f'{name}_n_ant'] = src.get('n_ant')
-        if src.get('skipped'):
+    for name, src in subbands.items():
+        if src and first is None:
+            first = src
+        if src and src.get('skipped'):
             notes.append(f'{name}: {src["skipped"]}')
-            continue
-        if src.get('peak_snr') is None:
-            continue
-        row[f'{name}_peak_snr'] = round(src['peak_snr'], 1)
-        row[f'{name}_rms'] = src['rms']
-        row[f'{name}_peak'] = src['peak']
-        if found and src is not best and not same_position(best, src):
-            # its brightest pixel is somewhere else: nothing was seen at the position
-            flux, err = LIMIT_SIGMA * src['rms'], -1.0
-            notes.append(f'{name}: peak elsewhere, flux is a limit')
-        else:
-            flux, err = band_flux(src, fits.get(name, []), found)
-        row[f'{name}_flux'] = flux
-        row[f'{name}_flux_err'] = err
-    offset = band_offset(lower, upper)
-    if found and offset is not None:
-        row['sep_majors'] = round(offset[0], 2)
-        row['sep_minors'] = round(offset[1], 2)
-        row['bands_agree'] = same_position(lower, upper)
-    if best is not None and found:
-        row['ra'], row['dec'] = peak_position(best)
-        row['offset_mas'] = best['offset_mas']
-        # the beam's long axis over twice the SNR: the uncertain direction
-        row['pos_err_mas'] = round(best['beam'][1] / (2 * best['peak_snr']), 2)
-        row['beam_pa'] = best['beam'][2]
-    if found:
-        row['alpha'], row['alpha_err'], row['alpha_note'] = spectral_index(
-            lower, upper, row['lower_flux'], row['lower_flux_err'], row['upper_flux'], row['upper_flux_err'])
-    row['note'] = '; '.join(notes)
-    return row
+    base = {'session': ctx.session_code or ctx.session_id, 'field': field, 'pointing': info.get('pointing'),
+            'vlass': info.get('vlass'), 'pc_ra': first['ra'], 'pc_dec': first['dec']}
+    for name, src in subbands.items():
+        if src:
+            base[f'{name}_n_ant'] = src.get('n_ant')
+    if not sources:
+        return [_row(FIELD_COLUMNS, base, source=1, note='; '.join(notes), **{'class': unimaged_class(subbands)})]
+    rows = []
+    for number, source in enumerate(sources, start=1):
+        kind = classify(source)
+        found = kind in FOUND
+        home = source['home']
+        row = _row(FIELD_COLUMNS, base, source=number, home=home, **{'class': kind})
+        said = list(notes)
+        for name, seen in source['bands'].items():
+            src = subbands[name]
+            row[f'{name}_peak_snr'] = round(seen['snr'], 1)
+            row[f'{name}_rms'] = src['rms']
+            row[f'{name}_peak'] = seen['peak']
+            if name != home:
+                row['match_snr'] = round(seen['snr'], 2)
+                if seen['neg_snr'] is not None:
+                    row['match_neg_snr'] = round(seen['neg_snr'], 2)
+                east = seen['offset_mas'][0] - source['bands'][home]['offset_mas'][0]
+                north = seen['offset_mas'][1] - source['bands'][home]['offset_mas'][1]
+                along, across = beam_offsets(east, north, larger_beam(src, subbands[home])['beam'])
+                row['sep_majors'] = round(float(along), 2)
+                row['sep_minors'] = round(float(across), 2)
+            if found and not counted(source, name):
+                # nothing counted inside the ellipse: a limit, not the flux of whatever is brightest there
+                flux, err = LIMIT_SIGMA * src['rms'], -1.0
+                said.append(f'{name}: under {MATCH_SNR:g} sigma inside the ellipse, flux is a limit')
+            else:
+                at = 'peak' if seen['own'] else 'ellipse'
+                mine = [r for r in fits.get(name, []) if r.get('fitted_at') == at]
+                flux, err = band_flux(seen, src, mine, found)
+            row[f'{name}_flux'] = flux
+            row[f'{name}_flux_err'] = err
+        if found:
+            at_home = source['bands'][home]
+            row['ra'], row['dec'] = peak_position(subbands[home], at_home['offset_mas'])
+            row['offset_mas'] = round(float(np.hypot(at_home['offset_mas'][0], at_home['offset_mas'][1])), 2)
+            # the beam's long axis over twice the SNR: the uncertain direction
+            row['pos_err_mas'] = round(subbands[home]['beam'][1] / (2 * at_home['snr']), 2)
+            row['beam_pa'] = subbands[home]['beam'][2]
+            row['alpha'], row['alpha_err'], row['alpha_note'] = spectral_index(
+                subbands.get('lower'), subbands.get('upper'), row['lower_flux'], row['lower_flux_err'],
+                row['upper_flux'], row['upper_flux_err'])
+            if len(sources) > 1:
+                said.append(f'one of {len(sources)} sources in this field')
+        row['note'] = '; '.join(said)
+        rows.append(row)
+    return rows
+
+
+def field_classes(field_rows):
+    """{field: class}, a field with two sources carrying the better class"""
+    kinds = {}
+    for row in field_rows:
+        kinds[row['field']] = better(kinds.get(row['field']), row['class'])
+    return kinds
 
 
 def cluster(ctx, rows):
@@ -385,7 +466,7 @@ def write_csv(path, columns, rows):
 
 def write_table(ctx, field_rows, suffix):
     """imaging_summary.txt: one line per imaged split, science and calibrators"""
-    kinds = {row['field']: row['class'] for row in field_rows}
+    kinds = field_classes(field_rows)
     lines = [f'{"field":10} {"sb":5} {"role":9} {"ant":>3} {"flag":>5} {"pred":>5} {"rms":>5} '
              f'{"ratio":>5} {"peak":>7} {"snr":>5} {"neg":>5} {"offset":>6}  state',
              f'{"":10} {"":5} {"":9} {"":>3} {"":>5} {"uJy":>5} {"uJy":>5} {"":>5} {"mJy":>7} '
@@ -417,37 +498,43 @@ def write_table(ctx, field_rows, suffix):
 SHEET_MARGIN = 1.15       # a detections-sheet panel reaches this far past the match ellipse
 
 
-def sheet_row(ctx, field, subbands, kind):
-    """One row of the detections sheet: the subbands of a field around the
-    peak of the one with the highest SNR, with the field's class"""
-    imaged = {}
-    for subband, src in subbands.items():
-        if src.get('peak_snr') is not None:
-            imaged[subband] = src
-    best = max(imaged, key=lambda sb: imaged[sb]['peak_snr'])
-    center = imaged[best]['peak_offset_mas']
+def sheet_row(ctx, field, subbands, source, name, kind):
+    """One block of the detections sheet: the subbands of a field around one
+    source, centered on its home band's peak. Each band shows what it has
+    there, ringed when it counts."""
+    home = source['home']
+    center = source['bands'][home]['offset_mas']
+    beams = []
     bands = []
     for subband in ctx.config.subbands:
-        src = imaged.get(subband)
-        if src is None:
+        seen = source['bands'].get(subband)
+        if seen is None:
             bands.append({'label': f'{subband}: not imaged'})
             continue
-        label = f'{subband}: {src["peak"] * 1e3:.2f} mJy, {src["peak_snr"]:.1f} sigma\n'
-        if subband == best:
-            label += f'{src["offset_mas"]:.0f} mas from the phase center'
+        src = subbands[subband]
+        beams.append(src['beam'])
+        label = f'{subband}: {seen["peak"] * 1e3:.2f} mJy, {seen["snr"]:.1f} sigma\n'
+        ring = seen['offset_mas']
+        if subband == home:
+            label += f'{np.hypot(center[0], center[1]):.0f} mas from the phase center'
+        elif counted(source, subband):
+            label += f'{np.hypot(ring[0] - center[0], ring[1] - center[1]):.0f} mas from the {home} peak'
         else:
-            apart = np.hypot(src['peak_offset_mas'][0] - center[0], src['peak_offset_mas'][1] - center[1])
-            label += f'{apart:.0f} mas from the {best} peak'
-        band = {'label': label, 'peak': src['peak_offset_mas'], 'beam': src['beam']}
-        if src.get('fits'):
+            label += f'not counted: under {MATCH_SNR:g} sigma'
+            ring = None
+        band = {'label': label, 'peak': ring, 'beam': src['beam']}
+        # the cutout of this source in this band, else the band's own cutout if it reaches here
+        fits, blc = seen.get('fits'), seen.get('cutout_blc')
+        if not fits:
+            fits, blc = src.get('fits'), src.get('cutout_blc')
+        if fits:
             half_image = src['imsize'] // 2
-            band.update(fits=ctx.path(src['fits']), cell=src['cell'],
-                        origin=(half_image - src['cutout_blc'][0], half_image - src['cutout_blc'][1]))
+            band.update(fits=ctx.path(fits), cell=src['cell'], origin=(half_image - blc[0], half_image - blc[1]))
         else:
-            band['label'] += ', not cleaned'
+            band['blank'] = f'under {CLEAN_SNR:g} sigma:\nno image kept'
         bands.append(band)
-    minor, major, pa = max((src['beam'] for src in imaged.values()), key=lambda beam: beam[1])
-    return {'field': field, 'class': kind, 'of': best, 'center': center, 'bands': bands,
+    minor, major, pa = max(beams, key=lambda beam: beam[1])
+    return {'field': name, 'class': kind, 'center': center, 'bands': bands,
             'tolerance': (MATCH_MAJORS * major, MATCH_MINORS * minor, pa),
             'half': SHEET_MARGIN * MATCH_MAJORS * major}
 
@@ -455,8 +542,17 @@ def sheet_row(ctx, field, subbands, kind):
 def make_plots(ctx, field_rows, suffix):
     os.makedirs(ctx.path(layout.PLOTS), exist_ok=True)
     session = ctx.session_code or ctx.session_id
-    kinds = {row['field']: row['class'] for row in field_rows}
+    kinds = field_classes(field_rows)
     rows = []
+    for row in field_rows:
+        if row['class'] not in FOUND:
+            continue
+        sources = ctx.detections[row['field']]
+        name = row['field']
+        if len(sources) > 1:
+            name += f" ({row['source']})"
+        rows.append(sheet_row(ctx, row['field'], ctx.sources[row['field']], sources[row['source'] - 1], name,
+                              row['class']))
     points = []
     peaks = []
     offsets = []
@@ -465,8 +561,6 @@ def make_plots(ctx, field_rows, suffix):
         if not ctx.is_science(field) or not ctx.wanted(field):
             continue
         kind = kinds.get(field, NONE)
-        if kind in FOUND:
-            rows.append(sheet_row(ctx, field, subbands, kind))
         offset = band_offset(subbands.get('lower'), subbands.get('upper'))
         if offset is not None:
             offsets.append((field, kind, offset[0], offset[1]))
@@ -480,7 +574,8 @@ def make_plots(ctx, field_rows, suffix):
             if src.get('rms_natural'):
                 points.append((field, subband, src['rms_natural'], src['rms'], kind))
     plots.detections_sheet(rows, ctx.path(layout.plot(f'detections{suffix}', 'catalog')), FOUND,
-                           match=f'match ellipse: {MATCH_MAJORS:g} majors along the beam, {MATCH_MINORS:g} minors across',
+                           match=f'match ellipse: {MATCH_MAJORS:g} majors along the beam, {MATCH_MINORS:g} minors across, '
+                                 f'around a detection; the other band counts from {MATCH_SNR:g} sigma inside',
                            title=f'{session}: detections by class')
     plots.band_offsets(offsets, ctx.path(layout.plot(f'band_offsets{suffix}', 'catalog')), MATCH_MAJORS, MATCH_MINORS,
                        title=f'{session}: how far apart the two subbands put their brightest pixel, in beam axes')

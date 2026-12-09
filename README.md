@@ -57,13 +57,16 @@ the first run; `brightpipe/config.py` documents its keys.
 | `globalfringefit` | fringe fit on every calibrator scan, per subband, applied with linear interpolation in time |
 | `bandpass` | bandpass on the amplitude calibrators, edge flags, ACSCL |
 | `applysplit` | applycal, light rflag, one split per field and subband |
-| `imaging` | dirty image, peak statistic, boxed clean above 5 sigma |
-| `catalog` | PyBDSF on detections, the two bands paired per field, summary plots |
+| `imaging` | dirty images, peak statistic, boxed clean above 5 sigma, each band's detection looked for in the other band |
+| `catalog` | PyBDSF on detections, one row per source with its class from the two bands, summary plots |
+| `association` | likelihood ratio of each detection against its Fermi source; every phase center against its ellipse |
 
-The Fermi association is run by hand afterwards. It also accounts for every
-scheduled phase center against the Fermi ellipse it was selected for
-(`catalog/selection.csv`, `plots/12_fermi.png`) and draws the likelihood ratio
-of each detection term by term (`plots/12_associations.png`).
+The association uses the 4FGL-DR3 positions and ellipses packaged in
+`brightpipe/data/`; `fermi_catalog` in `config.json` names another release.
+It also accounts for every scheduled phase center against the Fermi ellipse
+it was selected for (`catalog/selection.csv`, `plots/12_fermi.png`) and draws
+the likelihood ratio of each detection term by term
+(`plots/12_associations.png`).
 
 ## Development note
 

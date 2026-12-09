@@ -215,7 +215,8 @@ def _edge_channels(selection):
 
 def bandpass_plot(caltable, out, edges=None, title=None):
     """Normalized bandpass amplitude and phase per channel, one row per
-    antenna, spws overlaid; gray bands are the flagged edge channels."""
+    antenna, spws overlaid; gray bands are the flagged edge channels. The
+    reference antenna, whose phase is zero by definition, is labeled."""
     plt = mpl()
     d = _caltable(caltable, 'CPARAM')
     names = d['names']
@@ -225,6 +226,7 @@ def bandpass_plot(caltable, out, edges=None, title=None):
                              sharex=True, squeeze=False)
     for row, a in enumerate(ants):
         ax_amp, ax_phase = axes[row]
+        largest = None                                  # largest phase of this antenna, degrees
         for s in spws:
             rows = np.where((d['ant'] == a) & (d['spw'] == s))[0]
             if rows.size == 0:
@@ -232,8 +234,11 @@ def bandpass_plot(caltable, out, edges=None, title=None):
             val = d['val'][0, :, rows[0]].copy()        # first polarization
             val[d['flag'][0, :, rows[0]]] = np.nan
             color = SPW_COLORS[s % 8]
+            phase = np.degrees(np.angle(val))
             ax_amp.plot(np.abs(val), color=color, lw=1.1, label=f'spw {s}')
-            ax_phase.plot(np.degrees(np.angle(val)), color=color, lw=1.1)
+            ax_phase.plot(phase, color=color, lw=1.1)
+            if np.isfinite(phase).any():
+                largest = max(largest or 0.0, float(np.nanmax(np.abs(phase))))
         for lo, hi in _edge_channels(edges):
             ax_amp.axvspan(lo - 0.5, hi + 0.5, color=FLAGGED, alpha=0.25, lw=0)
             ax_phase.axvspan(lo - 0.5, hi + 0.5, color=FLAGGED, alpha=0.25, lw=0)
@@ -241,6 +246,9 @@ def bandpass_plot(caltable, out, edges=None, title=None):
         lo, hi = ax_phase.get_ylim()          # the refant's phase is zero: keep a readable range
         if hi - lo < 20:
             ax_phase.set_ylim(-10, 10)
+        if largest is not None and largest < REFERENCE_PHASE_DEG:
+            ax_phase.text(0.5, 0.72, 'reference antenna', transform=ax_phase.transAxes, ha='center',
+                          fontsize=8, color='0.3')
     axes[0, 0].set_title('amplitude (normalized)')
     axes[0, 1].set_title('phase (deg)')
     axes[-1, 0].set_xlabel('channel')
@@ -254,6 +262,7 @@ def bandpass_plot(caltable, out, edges=None, title=None):
     return out
 
 
+REFERENCE_PHASE_DEG = 1e-3    # a bandpass phase flatter than this is the reference antenna's
 _P_PHASE, _P_DELAY, _P_RATE = 0, 1, 2
 _SNR_SENTINEL = 999.0      # fringefit writes this on the reference antenna's own row
 
@@ -345,7 +354,8 @@ def sbd_plot(caltable, out, minsnr=None, title=None):
 def fringe_plot(caltable, out, minsnr=None, title=None, t0=None):
     """Fringe-fit solutions versus time, one row per antenna: phase, delay
     and rate relative to the reference antenna, and SNR. One color per spw;
-    failed solutions as gray x along the bottom of the SNR panel."""
+    failed solutions as gray x along the bottom of the SNR panel. The row of
+    the reference antenna (flat at zero, no SNR of its own) is labeled."""
     plt = mpl()
     d = _rereference(_fringe_table(caltable))
     names = d['names']
@@ -369,8 +379,13 @@ def fringe_plot(caltable, out, minsnr=None, title=None, t0=None):
     fig, axes = plt.subplots(len(ants), 4, figsize=(15, 1.45 * len(ants) + 1.4), sharex=True)
     axes = np.atleast_2d(axes)
     for r, a in enumerate(ants):
+        mine = d['ant'] == a
+        is_ref = bool(mine.any() and own[mine].mean() > 0.5)     # the reference in most of its solutions
         for c, (key, label) in enumerate(cols):
             ax = axes[r, c]
+            if is_ref:
+                ax.text(0.5, 0.72, 'reference antenna', transform=ax.transAxes, ha='center', fontsize=8,
+                        color='0.3')
             for sp in spws:
                 m = (d['ant'] == a) & (d['spw'] == sp) & ~d['flag']
                 if key == 'snr':

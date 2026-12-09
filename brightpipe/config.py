@@ -15,7 +15,7 @@ from dataclasses import dataclass, field, fields, asdict
 
 ALL_STEPS = ['prepwork', 'importdata', 'fixgains', 'flagging', 'apriorical',
              'calibratorsearch', 'globalfringefit', 'bandpass', 'applysplit',
-             'imaging', 'catalog']
+             'imaging', 'catalog', 'association']
 
 # which step a changed key invalidates; load() names it when config.json changed
 RERUN_FROM = {
@@ -29,6 +29,7 @@ RERUN_FROM = {
     'chan_avg': 'importdata',
     'time_avg': 'importdata',
     'online_flag_spw': 'importdata',
+    'fermi_catalog': 'association',
 }
 
 
@@ -52,6 +53,10 @@ class Config:
     # Reference antenna and instrumental-delay scan; None = calibratorsearch picks.
     refant: str | None = None
     sbd_scan: int | None = None
+    # Fermi catalog FITS for the association (another release: 4FGL-DR4, 5FGL);
+    # None = brightpipe/data/fermi_4fgl_dr3.fits. It needs the columns
+    # Source_Name, RAJ2000, DEJ2000 and Conf_95_SemiMajor, _SemiMinor, _PosAng.
+    fermi_catalog: str | None = None
 
     # --- How the data are laid out and averaged at import ---
     subbands: dict[str, str] = field(default_factory=lambda: {'lower': '0~3', 'upper': '4~7'})

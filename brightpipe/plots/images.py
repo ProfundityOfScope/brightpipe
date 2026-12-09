@@ -107,25 +107,38 @@ def image_quicklook(image, psf, cell_mas, peak_xy, out, beam=None, uv=None, titl
     return out
 
 
-PANEL_IN = 2.5            # side of a detections-sheet panel, inches
-FIELDS_PER_ROW = 2        # fields side by side on the detections sheet
+HIST_REACH = 2.0          # the peak histogram's axis ends at this times its noise scale
+PANEL_IN = 1.4            # side of a detections-sheet panel, inches
+FIELDS_PER_ROW = 4        # fields side by side on the detections sheet
+SCALE_BARS = (1, 2, 5, 10, 20, 50, 100, 200, 500)    # mas; the longest under half a panel's half-width is drawn
+
+
+def scale_bar(ax, half):
+    """A labeled bar in the lower right of a panel ``half`` mas to each side"""
+    length = SCALE_BARS[0]
+    for value in SCALE_BARS:
+        if value <= 0.5 * half:
+            length = value
+    x0, y0 = -0.9 * half, -0.86 * half
+    ax.plot([x0, x0 + length], [y0, y0], color='white', lw=1.4)
+    ax.text(x0 + length / 2, y0 + 0.05 * half, f'{length} mas', color='white', fontsize=5.5, ha='center', va='bottom')
 
 
 def detections_sheet(rows, out, classes, title=None, match=None):
-    """One block per field with a detection or candidate and one panel per
-    subband, the panels of a block centered on the same sky position at the
-    same scale, so the peaks of the subbands can be compared. ``rows`` =
-    [{'field', 'class', 'of' (the subband whose peak is the center), 'center'
-    (mas east, north of the phase center), 'half' (mas), 'tolerance' (the
-    match ellipse: semi-axes along and across the beam in mas, and its PA),
-    'bands': [{'label', 'fits', 'cell', 'origin' (pixel of the phase center
-    in the FITS), 'peak' (mas east, north of the phase center), 'beam'}]}].
-    ``classes`` is the order of the classes: the fields of each start on a
-    new line under a thin rule, and each block is headed "field: class". A
-    band without a FITS gets a gray panel; each band's own peak is ringed,
-    and a ring inside the ellipse is the same position. ``match`` names the
-    ellipse in the legend. Every panel is placed in inches, so the sheet
-    grows with the fields and never stretches."""
+    """One block per field with a detection or candidate: the panels of its
+    subbands touching, centered on the same sky position at the same scale,
+    so the peaks of the subbands can be compared. ``rows`` = [{'field',
+    'class', 'center' (mas east, north of the phase center), 'half' (mas),
+    'tolerance' (the match ellipse: semi-axes along and across the beam in
+    mas, and its PA), 'bands': [{'label' (two short lines over the panel),
+    'blank' (what a panel without a FITS says), 'fits', 'cell', 'origin'
+    (pixel of the phase center in the FITS), 'peak' (mas east, north of the
+    phase center), 'beam'}]}]. ``classes`` is the order of the classes: each
+    starts on a new line under a rule with its name and count. The panels
+    have no axes: north is up, east is left, and a bar gives the scale. The
+    peak counted in each band is ringed (a band with ``peak`` None has no
+    ring). ``match`` names the ellipse in the legend. Every panel is
+    placed in inches, so the sheet grows with the fields and never stretches."""
     if not rows:
         return None
     plt = mpl()
@@ -134,9 +147,10 @@ def detections_sheet(rows, out, classes, title=None, match=None):
     from matplotlib.lines import Line2D
     green = '#7CFC00'
     ncol = max(len(row['bands']) for row in rows)
-    per_row = min(FIELDS_PER_ROW, len(rows))
-    # where each block goes: (line, column, first of its class)
+    per_row = FIELDS_PER_ROW
+    # where each block goes: (row, line, column), and the line each class opens
     placed = []
+    opens = {}
     line = -1
     for kind in classes:
         column = per_row
@@ -147,38 +161,50 @@ def detections_sheet(rows, out, classes, title=None, match=None):
             if column == per_row:
                 line += 1
                 column = 0
-            placed.append((row, line, column, first and column == 0))
-            first = False
+            if first:
+                opens[line] = kind
+                first = False
+            placed.append((row, line, column))
             column += 1
     nrow = line + 1
-    inner, outer = 0.55, 1.0                        # between the panels of a field, and between fields
-    left, right, top, bottom = 0.7, 0.3, 0.75, 0.7
-    above, below = 0.75, 0.5                        # over a panel: the heading and the band title; under it: the axis
-    block = ncol * PANEL_IN + (ncol - 1) * inner
-    width = left + per_row * block + (per_row - 1) * outer + right
-    pitch = above + PANEL_IN + below
-    height = top + nrow * pitch + bottom
+    left, right, top, bottom, between = 0.3, 0.3, 0.5, 0.55, 0.3
+    above, below, head = 0.55, 0.15, 0.5     # over a block: its name and band lines; under it; over a class: its heading
+    block = ncol * PANEL_IN
+    width = left + per_row * block + (per_row - 1) * between + right
+    line_top = []                            # inches from the top of the sheet to the top of each line
+    y = top
+    for line in range(nrow):
+        if line in opens:
+            y += head
+        line_top.append(y)
+        y += above + PANEL_IN + below
+    height = y + bottom
     fig = plt.figure(figsize=(width, height))
-    for row, line, column, opens_class in placed:
+    for line, kind in opens.items():
+        count = 0
+        for row in rows:
+            if row['class'] == kind:
+                count += 1
+        y_rule = 1 - (line_top[line] - 0.12) / height
+        fig.add_artist(Line2D([left / width, 1 - right / width], [y_rule, y_rule], color='0.6', lw=0.8))
+        fig.text(left / width, y_rule + 0.04 / height, f'{kind} ({count})', fontsize=10, fontweight='bold', va='bottom')
+    for row, line, column in placed:
         half = row['half']
         east0, north0 = row['center']
-        x0 = left + column * (block + outer)
-        y0 = height - top - line * pitch - above - PANEL_IN
-        fig.text(x0 / width, (y0 + PANEL_IN + 0.5) / height, f"{row['field']}: {row['class']}",
-                 fontsize=9.5, fontweight='bold', va='bottom')
-        if opens_class and line > 0:
-            y_rule = (y0 + PANEL_IN + above + 0.02) / height
-            fig.add_artist(Line2D([left / width, 1 - right / width], [y_rule, y_rule], color='0.6', lw=0.8))
+        x0 = left + column * (block + between)
+        y0 = height - line_top[line] - above - PANEL_IN
+        fig.text(x0 / width, (y0 + PANEL_IN + 0.3) / height, row['field'], fontsize=8.5, fontweight='bold', va='bottom')
         for j, band in enumerate(row['bands']):
-            ax = fig.add_axes([(x0 + j * (PANEL_IN + inner)) / width, y0 / height, PANEL_IN / width, PANEL_IN / height])
+            ax = fig.add_axes([(x0 + j * PANEL_IN) / width, y0 / height, PANEL_IN / width, PANEL_IN / height])
             ax.grid(False)
-            ax.set_title(band['label'], fontsize=7.5)
+            ax.set_xticks([])
+            ax.set_yticks([])
+            for side in ax.spines.values():
+                side.set_visible(True)
+                side.set_linewidth(0.5)
+            ax.set_title(band['label'], fontsize=6.2, pad=2.5)
             ax.set_xlim(half, -half)
             ax.set_ylim(-half, half)
-            ax.set_xlabel(f'mas east of the {row["of"]} peak', fontsize=7, labelpad=2)
-            if j == 0:
-                ax.set_ylabel('mas north', fontsize=7, labelpad=1)
-            ax.tick_params(labelsize=7)
             ax.set_facecolor('0.9')
             cut = None
             if band.get('fits'):
@@ -192,29 +218,33 @@ def detections_sheet(rows, out, classes, title=None, match=None):
                 if x_hi > x_lo and y_hi > y_lo:    # else this band's cutout does not reach the common center
                     cut = data[y_lo:y_hi, x_lo:x_hi] * 1e3
             if cut is None:
-                ax.text(0, 0, 'no image', ha='center', va='center', fontsize=8, color='0.45')
+                ax.text(0, 0, band.get('blank', 'no image'), ha='center', va='center', fontsize=7, color='0.45')
                 continue
             extent = [(xc - x_lo + 0.5) * cell, (xc - x_hi + 0.5) * cell, (y_lo - yc - 0.5) * cell, (y_hi - yc - 0.5) * cell]
             ax.imshow(cut, origin='lower', cmap='inferno', extent=extent)
             ax.set_xlim(half, -half)
             ax.set_ylim(-half, half)
             if band.get('peak'):
-                ax.plot(band['peak'][0] - east0, band['peak'][1] - north0, 'o', mfc='none', mec='cyan', ms=16, mew=0.9)
+                ax.plot(band['peak'][0] - east0, band['peak'][1] - north0, 'o', mfc='none', mec='cyan', ms=10, mew=0.8)
             if row.get('tolerance'):
                 along, across, pa = row['tolerance']
                 ax.add_patch(Ellipse((0, 0), width=2 * along, height=2 * across, angle=90 - pa,
-                                     fill=False, ec=green, lw=1.2))
+                                     fill=False, ec=green, lw=0.9))
             if band.get('beam'):
                 ax.add_patch(beam_patch(band['beam'], (0.78 * half, -0.78 * half), 'white'))
-    handles = [Line2D([], [], marker='o', ls='', mfc='none', mec='c', ms=9, label="each band's own peak"),
-               Line2D([], [], color='0.3', lw=1.0, label='beam, lower left')]
+            scale_bar(ax, half)
+    handles = [Line2D([], [], marker='o', ls='', mfc='none', mec='c', ms=8, label='the peak counted in each band'),
+               Line2D([], [], color='0.3', lw=1.0, label='beam, lower left; north up, east left')]
     if match:
         handles.insert(0, Line2D([], [], color=green, lw=1.2, label=match))
-    fig.legend(handles=handles, loc='lower center', bbox_to_anchor=(0.5, 0.12 / height), ncol=3, frameon=False, fontsize=7.5)
-    fig.suptitle(title or 'Detections', fontsize=10, y=1 - 0.28 / height)
+    fig.legend(handles=handles, loc='lower center', bbox_to_anchor=(0.5, 0.1 / height), ncol=3, frameon=False, fontsize=7.5)
+    fig.suptitle(title or 'Detections', fontsize=10, y=1 - 0.2 / height)
     fig.savefig(out, dpi=120)
     plt.close(fig)
     return out
+
+
+LABEL_GAP = 0.065        # least distance between two labels of 11_peak_positions, in half-widths of the plot
 
 
 def peak_positions(points, out, title=None):
@@ -234,16 +264,24 @@ def peak_positions(points, out, title=None):
     for field, sb, east, north, snr, kind, box in points:
         color = colors.get(sb, '#444444')
         found = kind in FOUND
-        ax.plot(east / 1e3, north / 1e3, 'o', ms=3 + 0.8 * max(snr - 3, 0), color=color,
-                mfc=color if found else 'none', mew=1.0)
+        ax.plot(east / 1e3, north / 1e3, 'o', ms=5, color=color, mfc=color if found else 'none', mew=1.0)
         if found:
             named.setdefault(field, []).append((east / 1e3, north / 1e3, snr))
-    for field, spots in named.items():
-        snrs = ', '.join(f'{s[2]:.1f}' for s in spots)
-        ax.annotate(f'{field}: {snrs} sigma', (spots[0][0], spots[0][1]), xytext=(8, 4),
-                    textcoords='offset points', fontsize=7)
-    ax.plot(0, 0, '+', color='#1a1a1a', ms=10, mew=0.8)
     edge = boxes[-1] * 1.08
+    # labels from the top down, each at least a line below the one before, a thin line to its point
+    order = sorted(named, key=lambda name: -named[name][0][1])
+    last = None
+    for field in order:
+        spots = named[field]
+        east, north = spots[0][0], spots[0][1]
+        snrs = ', '.join(f'{s[2]:.1f}' for s in spots)
+        y = north + 0.03 * edge
+        if last is not None and y > last - LABEL_GAP * edge:
+            y = last - LABEL_GAP * edge
+        last = y
+        ax.annotate(f'{field}: {snrs} sigma', (east, north), xytext=(east - 0.07 * edge, y), textcoords='data',
+                    fontsize=7, va='center', arrowprops={'arrowstyle': '-', 'lw': 0.5, 'color': '#888888'})
+    ax.plot(0, 0, '+', color='#1a1a1a', ms=10, mew=0.8)
     ax.set_xlim(edge, -edge)
     ax.set_ylim(-edge, edge)
     ax.set_aspect('equal')
@@ -398,19 +436,33 @@ def rms_check(points, out, title=None):
 
 def snr_hist(pos, neg, out, clean_snr, detect_snr, title=None):
     """Histograms of the brightest and the most negative pixel (sign flipped)
-    of every science image in units of its rms, with the two thresholds"""
+    of every science image in units of its rms, with the two thresholds. The
+    axis ends at HIST_REACH times the larger of the detection threshold and
+    the deepest negative peak, so a few bright sources do not squeeze the
+    noise out of view; brighter images are counted in the last bin."""
     if not pos:
         return None
     plt = mpl()
     fig, ax = plt.subplots(figsize=(7, 4))
-    top = max(max(pos), max(neg), detect_snr + 2)
+    reach = HIST_REACH * max(detect_snr, max(neg))
+    top = min(max(max(pos), max(neg), detect_snr + 2), reach)
     bins = np.arange(3.0, top + 0.5, 0.25)
-    ax.hist(pos, bins=bins, histtype='step', lw=1.6, color=UPPER, label='brightest pixel')
+    last = float(bins[-1])
+    beyond = 0
+    for value in pos:
+        if value > last:
+            beyond += 1
+    label = 'brightest pixel'
+    if beyond:
+        label += f' ({beyond} above {last:g} in the last bin)'
+    ax.hist(np.minimum(pos, last - 0.01), bins=bins, histtype='step', lw=1.6, color=UPPER, label=label)
     ax.hist(neg, bins=bins, histtype='step', lw=1.6, color=LOWER, label='most negative pixel, sign flipped')
+    drop = 0                                  # each label a line lower, so close thresholds stay readable
     for value, name in ((clean_snr, 'cleaned from'), (detect_snr, 'detected from')):
         ax.axvline(value, color='#1a1a1a', lw=0.8, ls='--', alpha=0.6)
-        ax.annotate(f'{name} {value:g}', (value, 1), xytext=(3, 0), textcoords='offset points',
+        ax.annotate(f'{name} {value:g}', (value, 1), xytext=(3, -drop), textcoords='offset points',
                     xycoords=('data', 'axes fraction'), fontsize=7, va='top')
+        drop += 10
     ax.set_xlabel('peak / robust rms')
     ax.set_ylabel('images')
     ax.legend(frameon=False, fontsize=8, loc='upper right')
