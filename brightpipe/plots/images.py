@@ -124,6 +124,56 @@ def scale_bar(ax, half):
     ax.text(x0 + length / 2, y0 + 0.05 * half, f'{length} mas', color='white', fontsize=5.5, ha='center', va='bottom')
 
 
+MATCH_GREEN = '#7CFC00'     # the match ellipse on an image panel
+
+
+def detection_panel(ax, row, band):
+    """One subband of one source: the image around the source's position, the
+    ring on the peak counted in this band, the match ellipse, the beam and a
+    scale bar. ``row`` and ``band`` are as ``detections_sheet`` takes them."""
+    from astropy.io import fits as pyfits
+    from matplotlib.patches import Ellipse
+    half = row['half']
+    east0, north0 = row['center']
+    ax.grid(False)
+    ax.set_xticks([])
+    ax.set_yticks([])
+    for side in ax.spines.values():
+        side.set_visible(True)
+        side.set_linewidth(0.5)
+    ax.set_title(band['label'], fontsize=6.2, pad=2.5)
+    ax.set_xlim(half, -half)
+    ax.set_ylim(-half, half)
+    ax.set_facecolor('0.9')
+    cut = None
+    if band.get('fits'):
+        data = np.squeeze(pyfits.getdata(band['fits']))
+        cell = band['cell']
+        xc = band['origin'][0] - east0 / cell          # the common center in this band's pixels
+        yc = band['origin'][1] + north0 / cell
+        h = int(np.ceil(half / cell))
+        x_lo, x_hi = max(int(round(xc)) - h, 0), min(int(round(xc)) + h + 1, data.shape[1])
+        y_lo, y_hi = max(int(round(yc)) - h, 0), min(int(round(yc)) + h + 1, data.shape[0])
+        if x_hi > x_lo and y_hi > y_lo:    # else this band's cutout does not reach the common center
+            cut = data[y_lo:y_hi, x_lo:x_hi] * 1e3
+    if cut is None:
+        ax.text(0, 0, band.get('blank', 'no image'), ha='center', va='center', fontsize=7, color='0.45')
+        return
+    extent = [(xc - x_lo + 0.5) * cell, (xc - x_hi + 0.5) * cell, (y_lo - yc - 0.5) * cell, (y_hi - yc - 0.5) * cell]
+    ax.imshow(cut, origin='lower', cmap='inferno', extent=extent)
+    ax.set_xlim(half, -half)
+    ax.set_ylim(-half, half)
+    if band.get('peak'):
+        ax.plot(band['peak'][0] - east0, band['peak'][1] - north0, 'o', mfc='none', mec='cyan', ms=10, mew=0.8)
+    if row.get('tolerance'):
+        along, across, pa = row['tolerance']
+        ax.add_patch(Ellipse((0, 0), width=2 * along, height=2 * across, angle=90 - pa,
+                             fill=False, ec=MATCH_GREEN, lw=0.9))
+    if band.get('beam'):
+        ax.add_patch(beam_patch(band['beam'], (0.78 * half, -0.78 * half), 'white'))
+    scale_bar(ax, half)
+
+
 def detections_sheet(rows, out, classes, title=None, match=None):
     """One block per field with a detection or candidate: the panels of its
     subbands touching, centered on the same sky position at the same scale,
@@ -142,10 +192,7 @@ def detections_sheet(rows, out, classes, title=None, match=None):
     if not rows:
         return None
     plt = mpl()
-    from astropy.io import fits as pyfits
-    from matplotlib.patches import Ellipse
     from matplotlib.lines import Line2D
-    green = '#7CFC00'
     ncol = max(len(row['bands']) for row in rows)
     per_row = FIELDS_PER_ROW
     # where each block goes: (row, line, column), and the line each class opens
@@ -189,54 +236,16 @@ def detections_sheet(rows, out, classes, title=None, match=None):
         fig.add_artist(Line2D([left / width, 1 - right / width], [y_rule, y_rule], color='0.6', lw=0.8))
         fig.text(left / width, y_rule + 0.04 / height, f'{kind} ({count})', fontsize=10, fontweight='bold', va='bottom')
     for row, line, column in placed:
-        half = row['half']
-        east0, north0 = row['center']
         x0 = left + column * (block + between)
         y0 = height - line_top[line] - above - PANEL_IN
         fig.text(x0 / width, (y0 + PANEL_IN + 0.3) / height, row['field'], fontsize=8.5, fontweight='bold', va='bottom')
         for j, band in enumerate(row['bands']):
             ax = fig.add_axes([(x0 + j * PANEL_IN) / width, y0 / height, PANEL_IN / width, PANEL_IN / height])
-            ax.grid(False)
-            ax.set_xticks([])
-            ax.set_yticks([])
-            for side in ax.spines.values():
-                side.set_visible(True)
-                side.set_linewidth(0.5)
-            ax.set_title(band['label'], fontsize=6.2, pad=2.5)
-            ax.set_xlim(half, -half)
-            ax.set_ylim(-half, half)
-            ax.set_facecolor('0.9')
-            cut = None
-            if band.get('fits'):
-                data = np.squeeze(pyfits.getdata(band['fits']))
-                cell = band['cell']
-                xc = band['origin'][0] - east0 / cell          # the common center in this band's pixels
-                yc = band['origin'][1] + north0 / cell
-                h = int(np.ceil(half / cell))
-                x_lo, x_hi = max(int(round(xc)) - h, 0), min(int(round(xc)) + h + 1, data.shape[1])
-                y_lo, y_hi = max(int(round(yc)) - h, 0), min(int(round(yc)) + h + 1, data.shape[0])
-                if x_hi > x_lo and y_hi > y_lo:    # else this band's cutout does not reach the common center
-                    cut = data[y_lo:y_hi, x_lo:x_hi] * 1e3
-            if cut is None:
-                ax.text(0, 0, band.get('blank', 'no image'), ha='center', va='center', fontsize=7, color='0.45')
-                continue
-            extent = [(xc - x_lo + 0.5) * cell, (xc - x_hi + 0.5) * cell, (y_lo - yc - 0.5) * cell, (y_hi - yc - 0.5) * cell]
-            ax.imshow(cut, origin='lower', cmap='inferno', extent=extent)
-            ax.set_xlim(half, -half)
-            ax.set_ylim(-half, half)
-            if band.get('peak'):
-                ax.plot(band['peak'][0] - east0, band['peak'][1] - north0, 'o', mfc='none', mec='cyan', ms=10, mew=0.8)
-            if row.get('tolerance'):
-                along, across, pa = row['tolerance']
-                ax.add_patch(Ellipse((0, 0), width=2 * along, height=2 * across, angle=90 - pa,
-                                     fill=False, ec=green, lw=0.9))
-            if band.get('beam'):
-                ax.add_patch(beam_patch(band['beam'], (0.78 * half, -0.78 * half), 'white'))
-            scale_bar(ax, half)
+            detection_panel(ax, row, band)
     handles = [Line2D([], [], marker='o', ls='', mfc='none', mec='c', ms=8, label='the peak counted in each band'),
                Line2D([], [], color='0.3', lw=1.0, label='beam, lower left; north up, east left')]
     if match:
-        handles.insert(0, Line2D([], [], color=green, lw=1.2, label=match))
+        handles.insert(0, Line2D([], [], color=MATCH_GREEN, lw=1.2, label=match))
     fig.legend(handles=handles, loc='lower center', bbox_to_anchor=(0.5, 0.1 / height), ncol=3, frameon=False, fontsize=7.5)
     fig.suptitle(title or 'Detections', fontsize=10, y=1 - 0.2 / height)
     fig.savefig(out, dpi=120)

@@ -488,6 +488,69 @@ with tempfile.TemporaryDirectory() as tmp:
           'a panel with two pointing numbers keeps the full center names')
 
 
+# --- the shortlist over sessions: repeats, the cutoff, panels joined (CASA-free)
+from brightpipe import shortlist as _short
+def _scored(session, field, fermi, snr, lr):
+    return {'session': session, 'field': field, 'fermi': fermi, 'snr': snr, 'lr': lr}
+rows = [_scored('A', 'P001P00', 'F1', 9.0, 5.0), _scored('B', 'P001P00', 'F1', 12.0, 6.0),
+        _scored('A', 'P001P01', 'F1', 7.0, 0.5), _scored('A', 'P002P00', 'F2', 8.0, 2.0),
+        _scored('B', 'P003P00', 'F3', 6.5, None)]
+_short.mark_repeats(rows)
+check([r['repeat_of'] for r in rows] == ['B', '', '', '', ''],
+      'a field in two sessions counts once, from the session with the higher SNR')
+groups = _short.apply_cutoff(rows, 2.0)
+check([r['passes'] for r in rows] == [False, True, False, True, False]
+      and [r['rank_in_fermi'] for r in rows] == [None, 1, 2, 1, None] and sorted(groups) == ['F1', 'F2'],
+      'a source passes at the cutoff or above; a repeat and an unscored source do not, and neither is ranked')
+def _center(name, on_disk, kind):
+    return {'name': name, 'on_disk': on_disk, 'class': kind}
+def _missed(ra):
+    return {'ra': ra, 'dec': 1.0, 'beside': ''}
+first = {'name': 'F1', 'ra': 10.0, 'dec': 1.0, 'conf95': None, 'pointings': [('X', 10.0, 1.0)],
+         'centers': [_center('P001P00', True, 'none'), _center('P001P01', False, '')], 'missed': [_missed(10.1), _missed(10.2)]}
+second = {'name': 'F1', 'ra': 10.0, 'dec': 1.0, 'conf95': None, 'pointings': [('X', 10.0, 1.0), ('Y', 10.1, 1.0)],
+          'centers': [_center('P001P00', True, _cat.DUAL), _center('P001P01', True, 'none'), _center('P001P02', True, 'none')],
+          'missed': [_missed(10.2)]}
+joined = _short.merge_panels([{'panels': [first]}, {'panels': [second]}])['F1']
+check([p[0] for p in joined['pointings']] == ['X', 'Y']
+      and [(c['name'], c['class']) for c in joined['centers']] == [('P001P00', _cat.DUAL), ('P001P01', 'none'), ('P001P02', 'none')]
+      and [m['ra'] for m in joined['missed']] == [10.2] and len(first['centers']) == 2,
+      'panels of one Fermi source join: a center is drawn as the session that did better has it, and a selected '
+      'source is missed only where every session missed it')
+with tempfile.TemporaryDirectory() as tmp:
+    for name, files in (('BB435B', ['state.json', 'catalog/catalog_fields.csv']), ('BB435A', ['state.json']),
+                        ('notes', ['readme.txt'])):
+        for rel in files:
+            os.makedirs(os.path.dirname(os.path.join(tmp, name, rel)), exist_ok=True)
+            open(os.path.join(tmp, name, rel), 'w').close()
+    ready, waiting = _short.find_sessions(tmp)
+    check(ready == [os.path.join(tmp, 'BB435B')] and waiting == ['BB435A'],
+          'the shortlist reads the session folders that have a catalog and names those that do not yet')
+    os.chdir(os.path.join(tmp, 'notes'))
+    try:
+        _short.main(['--lr', '2'])
+        stopped = ''
+    except SystemExit as e:
+        stopped = str(e)
+    os.chdir(os.path.abspath(PKG_ROOT))
+    check(stopped.startswith("not running where I'd expect to"),
+          'run in a folder without session folders, the shortlist says so and stops')
+from brightpipe.plots import shortlist as _pages
+full, half, hollow = [_sky.crowd_style({'inside': True}, kind) for kind in (_cat.DUAL, _cat.SINGLE, _cat.CANDIDATE)]
+check(full['mfc'] == _sky.INSIDE and 'fillstyle' not in full and half['fillstyle'] == 'left'
+      and half['markerfacecoloralt'] == 'white' and hollow['mfc'] == 'white' and hollow['mec'] == _sky.INSIDE
+      and _sky.crowd_style({'inside': False}, _cat.DUAL)['marker'] == 's' and full['ms'] < _sky.center_style(
+          {'inside': True, 'on_disk': True, 'class': _cat.DUAL})['ms'],
+      'a crowded panel puts the class in the fill of a smaller marker: full, half, white')
+check(_pages.sexagesimal(262.7464689276747, -11.365943677777777) == '17:30:59.1525 -11:21:57.397'
+      and _pages.sexagesimal(14.99999999, 0.0) == '01:00:00.0000 +00:00:00.000',
+      'sexagesimal writes a position in hours and degrees and carries a rounded 60 seconds over')
+check(_pages.flux_text({'upper_flux': '0.0032', 'upper_flux_err': '-1.0'}, 'upper') == 'upper: under 3.20 mJy'
+      and _pages.flux_text({'lower_flux': '', 'lower_flux_err': ''}, 'lower') == 'lower: no flux'
+      and _pages.index_text({'alpha': '-0.38', 'alpha_err': '', 'alpha_note': '<'}) == 'spectral index: at most -0.38',
+      'the shortlist pages write a limit as a limit')
+
+
 # --- sky map: which calibrator a target takes its solutions from, and the projection
 from brightpipe.plots import sky
 scans = {1: {'field': 'CALA'}, 2: {'field': 'T1'}, 3: {'field': 'CALA'}, 4: {'field': 'T2'}, 5: {'field': 'CALB'}}

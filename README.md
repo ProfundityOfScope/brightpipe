@@ -21,8 +21,9 @@ python tests/check.py                                                # the check
 
 A new session directory holds only the `.idifits` files and the
 `<exp>_mpc.key` schedule file. The other tools (`plots`, `rollup`,
-`association`, `idi`, `schedule`) run the same way as `-m brightpipe.<name>`;
-the docstring at the top of each module gives its arguments.
+`association`, `shortlist`, `idi`, `schedule`) run the same way as
+`-m brightpipe.<name>`; the docstring at the top of each module gives its
+arguments.
 
 ## A session directory
 
@@ -67,6 +68,16 @@ It also accounts for every scheduled phase center against the Fermi ellipse
 it was selected for (`catalog/selection.csv`, `plots/12_fermi.png`) and draws
 the likelihood ratio of each detection term by term
 (`plots/12_associations.png`).
+
+Once several sessions have run, `shortlist` joins them: one table of the
+sources whose likelihood ratio reaches a cutoff, and a PDF with a page per
+Fermi source. Run it in the folder that holds the session folders; it
+writes there. The cutoff has to be given:
+
+```
+cd /data
+<casa>/bin/python3 -m brightpipe.shortlist --lr <cutoff>
+```
 
 ## Development note
 
