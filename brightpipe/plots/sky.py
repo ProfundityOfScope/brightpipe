@@ -358,6 +358,13 @@ def panel_names(panel):
     return line, labels
 
 
+def grid_columns(count, least):
+    """Columns for a sheet of ``count`` panels: ``least`` for a small sheet,
+    then as many columns as rows, so a large sheet stays near square"""
+    square = int(np.ceil(np.sqrt(count)))
+    return min(count, max(least, square))
+
+
 def fermi_sheet(panels, out, circle_arcmin, with_selected=False, title=None):
     """One panel per Fermi source: its 95% ellipse, each pointing with the
     circle its phase centers were taken from, and every scheduled center,
@@ -368,7 +375,7 @@ def fermi_sheet(panels, out, circle_arcmin, with_selected=False, title=None):
     plt = mpl()
     from matplotlib.patches import Ellipse, Circle
     from matplotlib.lines import Line2D
-    ncol = min(5, len(panels))
+    ncol = grid_columns(len(panels), 5)
     nrow = int(np.ceil(len(panels) / ncol))
     legend_in = 2.3
     # room above every panel for the class lines of the panel that has the most
@@ -510,13 +517,14 @@ def association_sheet(rows, panels, out, sigma_per_95, title=None):
     plt = mpl()
     from matplotlib.patches import Ellipse
     from matplotlib.lines import Line2D
-    ncol = 4
+    ncol = grid_columns(len(shown) + 1, 4)
     nrow = int(np.ceil((len(shown) + 1) / ncol))
     sky_in, text_in, top_in, bottom_in = 3.3, 1.05, 0.75, 1.45
+    width = 3.6 * ncol
     height = (sky_in + text_in) * nrow + top_in + bottom_in
-    fig, axes = plt.subplots(2 * nrow, ncol, figsize=(3.6 * ncol, height), squeeze=False,
+    fig, axes = plt.subplots(2 * nrow, ncol, figsize=(width, height), squeeze=False,
                              gridspec_kw={'height_ratios': [sky_in, text_in] * nrow})
-    fig.subplots_adjust(left=0.05, right=0.98, top=1 - top_in / height, bottom=bottom_in / height,
+    fig.subplots_adjust(left=0.7 / width, right=1 - 0.3 / width, top=1 - top_in / height, bottom=bottom_in / height,
                         hspace=0.16, wspace=0.28)
     for ax in axes.ravel():
         ax.set_axis_off()
