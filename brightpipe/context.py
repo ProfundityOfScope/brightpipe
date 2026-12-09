@@ -30,7 +30,8 @@ class PipelineContext:
     # what the steps record, serialized under "state" in state.json
     STATE_KEYS = ('session_id', 'session_code', 'session_ms', 'observation', 'online_flags',
                   'gains', 'search', 'refant', 'sbd_scan', 'fringefit', 'bandpass', 'noise_ceiling',
-                  'edges_flagged', 'flag_suggestions', 'sources', 'durations', 'field_subset')
+                  'edges_flagged', 'flag_suggestions', 'sources', 'detections', 'association', 'durations',
+                  'field_subset')
 
     def __init__(self, workdir, config=None, caltables=None, status=None, state=None):
         self.workdir = os.path.abspath(workdir)

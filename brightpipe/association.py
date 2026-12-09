@@ -14,7 +14,11 @@ The same ratio in the form of that paper, which counts the chance sources in
 the disk through the candidate, is written beside it as ``lr_disk``. No
 threshold is set on either.
 
-    python -m brightpipe.association <session_dir> <4FGL.fits> [--selected <table.fits>]
+The ``association`` step runs this at the end of the pipeline against the
+packaged tables (``config.fermi_catalog`` names another Fermi catalog). By
+hand, to try a catalog without touching the config:
+
+    python -m brightpipe.association <session_dir> [--fermi <catalog.fits>] [--selected <table.fits>]
 
 Reads catalog/catalog_fields.csv, writes catalog/associations.csv and prints
 it; with a key file in input/ it also draws plots/ ``associations``, a panel
@@ -27,8 +31,8 @@ source within CIRCLE_ARCMIN of the pointing, taken faint to bright and
 skipping any within SKIP_ARCSEC of one already taken. So a scheduled center
 can lie outside its ellipse, and a selected source can have no center. Every
 scheduled center is drawn in its ellipse (plots/) and listed in
-catalog/selection.csv; ``--selected`` (the selection's own table of sources,
-RA and DEC in degrees and optionally Vname) adds the sources left without one.
+catalog/selection.csv; the selection's own table of sources (RA and DEC in
+degrees and optionally Vname) adds the sources left without one.
 """
 
 import os
@@ -38,7 +42,11 @@ import argparse
 import numpy as np
 
 from . import layout, plots, schedule
-from .classes import FOUND
+from .classes import FOUND, better
+
+DATA = os.path.join(os.path.dirname(__file__), 'data')
+PACKAGED_FERMI = os.path.join(DATA, 'fermi_4fgl_dr3.fits')        # 4FGL-DR3, positions and ellipses only
+PACKAGED_SELECTION = os.path.join(DATA, 'vlba_pcenters.fits')     # the 738 sources the selection chose
 
 SIGMA_PER_95 = 2.4477           # sqrt(-2 ln 0.05): the 95% semi-axes in units of the position error
 
@@ -94,7 +102,8 @@ def disk_ratio(n, peak_jy, sep_deg):
 
 
 def associate(fields_csv, fermi_path):
-    """One row per field with a detection or candidate, with its nearest 4FGL source"""
+    """One row per source with a detection or candidate (a field can hold
+    two), with its nearest 4FGL source"""
     from astropy.table import Table
     from astropy.coordinates import SkyCoord
     fermi = Table.read(fermi_path, hdu=1)
@@ -112,7 +121,8 @@ def associate(fields_csv, fermi_path):
             peaks = [float(field[k]) for k in ('lower_peak', 'upper_peak') if field[k]]
             snrs = [float(field[k]) for k in ('lower_peak_snr', 'upper_peak_snr') if field[k]]
             peak = max(peaks) if peaks else 0.0
-            row = {'field': field['field'], 'candidate_id': field['candidate_id'],
+            row = {'field': field['field'], 'source': int(field.get('source') or 1),
+                   'candidate_id': field['candidate_id'],
                    'is_primary': field['is_primary'], 'class': field['class'],
                    'fermi': str(fermi['Source_Name'][i]).strip(), 'sep_arcmin': round(sep * 60, 3),
                    'n': round(n, 3), 'inside95': bool(n <= SIGMA_PER_95),
@@ -165,7 +175,8 @@ def selection_panels(key_path, fields_csv, fermi_path, selected_path=None):
     classes = {}
     with open(fields_csv, newline='', encoding='utf-8') as f:
         for row in csv.DictReader(f):
-            classes[schedule.normalize(row['field'])] = row['class']
+            name = schedule.normalize(row['field'])
+            classes[name] = better(classes.get(name), row['class'])       # the better of a field's two sources
     catalog = schedule.parse_key(key_path)['sources']
     panels = {}
     for field in schedule.fields_from_key(key_path).values():
@@ -237,37 +248,34 @@ def selection_rows(panels):
     return rows
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
-    parser.add_argument('session_dir')
-    parser.add_argument('fermi', help='4FGL catalog FITS')
-    parser.add_argument('--selected', help='FITS table of the sources the selection chose (RA, DEC in degrees, '
-                        'optional Vname); the ones with no phase center are marked')
-    args = parser.parse_args(argv)
-    fields_csv = os.path.join(args.session_dir, layout.CATALOG, 'catalog_fields.csv')
-    rows = associate(fields_csv, args.fermi)
-    out = os.path.join(args.session_dir, layout.CATALOG, 'associations.csv')
-    columns = ['field', 'candidate_id', 'is_primary', 'class', 'fermi', 'sep_arcmin', 'n', 'inside95', 'peak_mjy',
+def run_session(session_dir, fermi_path, selected_path=None):
+    """Score a session's detections against the Fermi catalog and account for
+    its phase centers; the tables and sheets go into the session directory.
+    Returns the scored rows."""
+    fields_csv = os.path.join(session_dir, layout.CATALOG, 'catalog_fields.csv')
+    rows = associate(fields_csv, fermi_path)
+    out = os.path.join(session_dir, layout.CATALOG, 'associations.csv')
+    columns = ['field', 'source', 'candidate_id', 'is_primary', 'class', 'fermi', 'sep_arcmin', 'n', 'inside95', 'peak_mjy',
                'snr', 'position_term', 'area95_arcmin2', 'density_deg2', 'expected_chance', 'lr', 'lr_disk']
     with open(out, 'w', newline='', encoding='utf-8') as f:
         w = csv.DictWriter(f, fieldnames=columns)
         w.writeheader()
         for r in rows:
             w.writerow(r)
-            print(f"{r['field']:10} {r['class']:22} {r['fermi']:20} n={r['n']:5.2f} "
+            print(f"{r['field']:10} {r['source']} {r['class']:22} {r['fermi']:20} n={r['n']:5.2f} "
                   f"{'inside ' if r['inside95'] else 'outside'} peak={r['peak_mjy']:6.2f} mJy "
                   f"chance={r['expected_chance'] or 0:6.3f} LR={r['lr'] or 0:7.2f} disk form={r['lr_disk'] or 0:7.2f}")
     print(f'{len(rows)} candidates scored against the extrapolated compact-source counts '
-          f'-> {os.path.relpath(out, args.session_dir)}')
-    session = os.path.basename(os.path.normpath(args.session_dir))
+          f'-> {os.path.relpath(out, session_dir)}')
+    session = os.path.basename(os.path.normpath(session_dir))
     try:
-        key_path = schedule.find_key(os.path.join(args.session_dir, layout.INPUT))
+        key_path = schedule.find_key(os.path.join(session_dir, layout.INPUT))
     except FileNotFoundError:
         print(f'no key file in {layout.INPUT}/: the phase centers are not accounted for')
         return rows
-    panels = selection_panels(key_path, fields_csv, args.fermi, args.selected)
+    panels = selection_panels(key_path, fields_csv, fermi_path, selected_path)
     listed = selection_rows(panels)
-    out = os.path.join(args.session_dir, layout.CATALOG, 'selection.csv')
+    out = os.path.join(session_dir, layout.CATALOG, 'selection.csv')
     with open(out, 'w', newline='', encoding='utf-8') as f:
         w = csv.DictWriter(f, fieldnames=SELECTION_COLUMNS)
         w.writeheader()
@@ -277,21 +285,31 @@ def main(argv=None):
     n_inside = sum(r['status'] == 'inside the ellipse' for r in centers)
     line = (f'{len(centers)} scheduled phase centers on {len(panels)} Fermi sources: {n_inside} inside their ellipse, '
             f'{len(centers) - n_inside} outside; {sum(r["on_disk"] for r in centers)} in the data')
-    if args.selected:
+    if selected_path:
         line += f'; {len(missed)} selected sources have no phase center'
-    print(f'{line} -> {os.path.relpath(out, args.session_dir)}')
-    sheet = os.path.join(args.session_dir, layout.plot('fermi', 'association'))
+    print(f'{line} -> {os.path.relpath(out, session_dir)}')
+    sheet = os.path.join(session_dir, layout.plot('fermi', 'association'))
     os.makedirs(os.path.dirname(sheet), exist_ok=True)
-    made = plots.fermi_sheet(panels, sheet, CIRCLE_ARCMIN, with_selected=bool(args.selected),
+    made = plots.fermi_sheet(panels, sheet, CIRCLE_ARCMIN, with_selected=bool(selected_path),
                              title=f'{session}: scheduled phase centers and the Fermi ellipses they were selected in')
     if made:
-        print(f'[plots] {os.path.relpath(made, args.session_dir)}')
-    sheet = os.path.join(args.session_dir, layout.plot('associations', 'association'))
+        print(f'[plots] {os.path.relpath(made, session_dir)}')
+    sheet = os.path.join(session_dir, layout.plot('associations', 'association'))
     made = plots.association_sheet(rows, panels, sheet, SIGMA_PER_95,
                                    title=f'{session}: the likelihood ratio of each detection, term by term')
     if made:
-        print(f'[plots] {os.path.relpath(made, args.session_dir)}')
+        print(f'[plots] {os.path.relpath(made, session_dir)}')
     return rows
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    parser.add_argument('session_dir')
+    parser.add_argument('--fermi', default=PACKAGED_FERMI, help='Fermi catalog FITS (default: the packaged 4FGL-DR3)')
+    parser.add_argument('--selected', default=PACKAGED_SELECTION,
+                        help='FITS table of the sources the selection chose (default: the packaged one)')
+    args = parser.parse_args(argv)
+    return run_session(args.session_dir, args.fermi, args.selected)
 
 
 if __name__ == '__main__':

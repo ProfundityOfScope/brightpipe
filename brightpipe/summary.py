@@ -14,7 +14,7 @@ from . import layout
 from .classes import FOUND
 
 def write(ctx):
-    sections = [header, inputs, flagging, calibration, splits, images, catalog, footer]
+    sections = [header, inputs, flagging, calibration, splits, images, catalog, association, footer]
     lines = []
     for section in sections:
         lines.extend(section(ctx))
@@ -206,9 +206,13 @@ def catalog(ctx):
             classes[row['class']] = classes.get(row['class'], 0) + 1
             if row['class'] in FOUND:
                 detections.append(row)
-    lines = ['## Catalog', '- fields: ' + ', '.join(f'{n} {c}' for c, n in sorted(classes.items()))]
+    lines = ['## Catalog', '- rows by class (a field with two sources has two): '
+             + ', '.join(f'{n} {c}' for c, n in sorted(classes.items()))]
     for row in detections:
-        lines.append(f"  - {row['field']} ({row['class']}): lower {row['lower_peak_snr'] or '-'} sigma, "
+        name = row['field']
+        if row.get('source') not in (None, '', '1'):
+            name += f" ({row['source']})"
+        lines.append(f"  - {name} ({row['class']}): lower {row['lower_peak_snr'] or '-'} sigma, "
                      f"upper {row['upper_peak_snr'] or '-'} sigma, offset {row['offset_mas'] or '-'} mas, "
                      f"alpha {row['alpha'] or '-'}")
     ceiling = ctx.noise_ceiling
@@ -217,6 +221,16 @@ def catalog(ctx):
                      f"({ceiling['field']} {ceiling['subband']}, deepest negative of {ceiling['images']} images "
                      f"of fields without a dual-band detection)")
     return lines
+
+
+def association(ctx):
+    done = ctx.association
+    if not done:
+        return ['## Association', 'not yet']
+    return ['## Association',
+            f"- {done['scored']} detections and candidates scored against {done['fermi']} "
+            f"(sha256 {done['sha256']}): {done['inside95']} inside the 95% ellipse of their Fermi source",
+            f'- ratios in {layout.CATALOG}/associations.csv, the phase centers in {layout.CATALOG}/selection.csv']
 
 
 def footer(ctx):
