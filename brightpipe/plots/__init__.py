@@ -24,6 +24,7 @@ from .calibration import (flag_waterfall, flag_occupancy, tsys_plot, accor_plot,
 from .visibilities import calibrator_vis, amp_vs_uvdist, field_antenna_matrix, weights_vs_time, SPREAD_MARK
 from .images import image_quicklook, detections_sheet, band_offsets, peak_positions, rms_check, snr_hist
 from .sky import sky_map, nearest_calibrators, fermi_sheet, association_sheet
+from .shortlist import shortlist_pdf
 
 PLOT_DIR = layout.PLOTS
 
