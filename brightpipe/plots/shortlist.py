@@ -2,13 +2,15 @@
 then a page per Fermi source with a map of its ellipse and phase centers over
 the subband images of each of its sources that passed."""
 
+import textwrap
+
 import numpy as np
 
 from .style import mpl
 from .images import detection_panel, place_names
-from .sky import fermi_panel, terms_panel, panel_names, class_rings, crowd_style, project
-from .sky import INK, AIM, INSIDE, OUTSIDE, MISSED
-from ..classes import FOUND
+from .sky import fermi_panel, terms_panel, panel_names, class_handle, project, BACKGROUND_NOTE
+from .sky import INK, AIM, INSIDE, OUTSIDE, FADED, MISSED, FOUND_PT, CROWD_PT, NAMED_MOST
+from ..classes import FOUND, NONE, NO_DATA
 
 PAGE_IN = (8.5, 11.0)     # every page, inches
 MARGIN_IN = 0.6
@@ -20,9 +22,8 @@ ROWS_PER_PAGE = 3
 LIST_FIRST = 18           # lines of the list on the overview page, and on each page after it
 LIST_MORE = 50
 LINE_IN = 0.17            # one line of the list
-NAMED_MOST = 20           # with more sources at the cutoff than this, the overview drops their names and rings
-BACKGROUND_NOTE = ('Background: counts of compact sources fitted between 0.18 and 5 Jy at 8 GHz '
-                   '(Schinzel et al. 2017) and extrapolated to these fluxes.')
+NOTE_CHARS = 52           # a source's note is wrapped to this many characters, the width beside its images
+NOTE_LINES = 4            # and cut to this many lines, the room over the next source
 IMAGE_NOTE = 'On an image: cyan ring, the peak counted in the band; green, the match ellipse; white, the beam.'
 
 
@@ -68,10 +69,10 @@ def flux_text(row, band):
     flux, err = number(row[f'{band}_flux']), number(row[f'{band}_flux_err'])
     if flux is None:
         return f'{band}: no flux'
+    if row[f'{band}_is_limit'] in (True, 'True'):
+        return f'{band}: under {flux * 1e3:.2f} mJy'
     if err is None:
         return f'{band}: {flux * 1e3:.2f} mJy'
-    if err < 0:
-        return f'{band}: under {flux * 1e3:.2f} mJy'
     return f'{band}: {flux * 1e3:.2f} ± {err * 1e3:.2f} mJy'
 
 
@@ -86,11 +87,29 @@ def index_text(row):
     return f'spectral index: {alpha:.2f} ± {err:.2f}'
 
 
-def source_name(row):
-    """A source's field, with its number when it is the field's second"""
-    if int(row['source']) > 1:
-        return f"{row['field']} ({row['source']})"
-    return row['field']
+def beam_text(row):
+    """What the primary beam took from an off-axis source's bands, to stand
+    after the spectral index; nothing for a source on the axis"""
+    gains = []
+    for band in ('lower', 'upper'):
+        gain = number(row.get(f'{band}_pb'))
+        if gain is not None and gain < 0.995:
+            gains.append(f'{band} {gain:.2f}')
+    if not gains:
+        return ''
+    return ';  beam ' + ', '.join(gains)
+
+
+def note_lines(note):
+    """A catalog note as lines that fit beside the images: each of its parts
+    starts a line, a long part is wrapped, and past NOTE_LINES it is cut"""
+    lines = []
+    for part in note.split('; '):
+        lines.extend(textwrap.wrap(part, NOTE_CHARS))
+    if len(lines) > NOTE_LINES:
+        lines = lines[:NOTE_LINES]
+        lines[-1] += ' ...'
+    return lines
 
 
 def source_row(fig, top, item):
@@ -103,104 +122,99 @@ def source_row(fig, top, item):
         detection_panel(ax, sheet, band)
     x = MARGIN_IN + len(sheet['bands']) * IMAGE_IN + 0.35
     y = top + 0.4
-    text_at(fig, x, y, source_name(row), fontsize=11, fontweight='bold')
+    text_at(fig, x, y, row['field'], fontsize=11, fontweight='bold')
     text_at(fig, x, y + 0.23, f"{row['class']}, {row['session']}", fontsize=8.5)
     y += 0.21
     lines = []
     ra, dec = number(row['ra']), number(row['dec'])
     if ra is not None:
-        err = number(row['pos_err_mas'])
-        place = f'ICRS {sexagesimal(ra, dec)}'
-        if err is not None:
-            place += f', ± {err:.1f} mas'
-        lines.append(place)
+        lines.append(f'ICRS {sexagesimal(ra, dec)}')
     lines.append(f"{flux_text(row, 'lower')};  {flux_text(row, 'upper')}")
-    lines.append(index_text(row))
+    lines.append(index_text(row) + beam_text(row))
     lines.append(f"{row['sep_arcmin']:.2f} arcmin from the Fermi position: n = {row['n']:.2f} position errors")
-    lines.append(f"position term {row['position_term']:.3g};  "
-                 f"{row['expected_chance']:.3g} sources expected by chance")
+    # the position term is the numerator of the ratio printed under these lines
+    lines.append(f"{row['expected_chance']:.3g} expected by chance above {row['flux_mjy']:.2f} mJy ({row['flux_from']})")
     text_at(fig, x, y + 0.27, '\n'.join(lines), fontsize=7.5, linespacing=1.5)
     y += 0.27 + 0.165 * len(lines) + 0.06
     text_at(fig, x, y, f"LR = {row['position_term']:.3g} / {row['expected_chance']:.3g} = {row['lr']:.2f}",
             fontsize=10, fontweight='bold')
     text_at(fig, x, y + 0.22, f"older approach (Schinzel et al. 2017): {row['lr_disk']:.2f}", fontsize=7.5, color='0.35')
     if row['note']:
-        text_at(fig, x, y + 0.4, row['note'], fontsize=7, color='0.35')
+        text_at(fig, x, y + 0.4, '\n'.join(note_lines(row['note'])), fontsize=7, color='0.35', linespacing=1.3)
 
 
-def map_legend(ax, panel, cutoff):
+def map_legend(ax, panel, cutoff, faded):
     """The legend beside a map, with only the marks this map has"""
     from matplotlib.lines import Line2D
     handles = [Line2D([], [], color=INK, lw=1.3, label='Fermi 95% ellipse'),
                Line2D([], [], color=INK, lw=0.9, ls='-.', label='1 sigma ellipse'),
-               Line2D([], [], color=AIM, lw=1.0, ls='--', label='Pointing FoV')]
-    inside, outside, half, hollow, far, beside = False, False, False, False, False, False
+               Line2D([], [], color=AIM, lw=1.0, ls='--', label='Pointing FoV'),
+               Line2D([], [], color=AIM, lw=0.8, label=f'to a source at LR {cutoff:g} or more')]
+    inside, outside, nothing, no_image, far, beside = False, False, False, False, False, False
     for center in panel['centers']:
-        if center['inside']:
+        if center['name'] in faded:
+            pass
+        elif center['inside']:
             inside = True
         else:
             outside = True
-        if not center['on_disk']:
-            hollow = True
-        elif center['class'] == 'no data':
-            half = True
+        if not center['on_disk'] or center['class'] == NO_DATA:
+            no_image = True
+        elif center['class'] == NONE:
+            nothing = True
     for missed in panel['missed']:
         if missed['beside']:
             beside = True
         else:
             far = True
     if inside:
-        handles.append(Line2D([], [], ls='', marker='o', ms=8, mec=INSIDE, mfc=INSIDE, label='phase center inside the ellipse'))
+        handles.append(Line2D([], [], ls='', marker='o', ms=FOUND_PT, mec=INSIDE, mfc=INSIDE, label='blue: inside the ellipse'))
     if outside:
-        handles.append(Line2D([], [], ls='', marker='s', ms=8, mec=OUTSIDE, mfc=OUTSIDE,
-                              label='phase center outside the ellipse'))
-    if half:
-        handles.append(Line2D([], [], ls='', marker='o', ms=8, mec='0.3', mfc='0.3', mew=1.6, fillstyle='left',
-                              markerfacecoloralt='white', label='half: in the data, no image'))
-    if hollow:
-        handles.append(Line2D([], [], ls='', marker='o', ms=8, mec='0.3', mfc='white', mew=1.6,
-                              label='hollow: not in the data'))
-    if far:
-        handles.append(Line2D([], [], ls='', marker='x', ms=8, mec=MISSED, mew=2.0,
-                              label='selected source with no phase center'))
-    if beside:
-        handles.append(Line2D([], [], ls='', marker='D', ms=11, mec=MISSED, mfc='none', mew=1.6,
-                              label='took the place of a selected\nsource beside it'))
+        handles.append(Line2D([], [], ls='', marker='s', ms=FOUND_PT, mec=OUTSIDE, mfc=OUTSIDE,
+                              label='orange: outside the ellipse'))
+    if faded:
+        handles.append(Line2D([], [], ls='', marker='o', ms=FOUND_PT, mec=FADED, mfc=FADED, label='gray: under the cutoff'))
     texts = []
     for handle in handles:
         texts.append(handle.get_label())
     for kind in FOUND:
         for center in panel['centers']:
             if center['class'] == kind:
-                handles.append(class_rings(ax, [], [], kind))
+                handles.append(class_handle(kind))
                 texts.append(kind)
                 break
-    handles.append(Line2D([], [], color=AIM, lw=0.8, label=''))
-    texts.append(f'to a source at LR {cutoff:g} or more')
+    if nothing:
+        handles.append(class_handle(NONE))
+        texts.append('small, full: imaged, nothing found')
+    if no_image:
+        handles.append(class_handle(NO_DATA))
+        texts.append('small, white: no image')
+    if far:
+        handles.append(Line2D([], [], ls='', marker='x', ms=8, mec=MISSED, mew=2.0))
+        texts.append('selected source with no phase center')
+    if beside:
+        handles.append(Line2D([], [], ls='', marker='D', ms=11, mec=MISSED, mfc='none', mew=1.6))
+        texts.append('took the place of a selected\nsource beside it')
     ax.legend(handles, texts, loc='upper left', bbox_to_anchor=(1.06, 1.02), frameon=False, fontsize=7.5,
               labelspacing=1.1, handlelength=2.2)
 
 
-def terms_legend(ax, crowded):
-    """The legend beside the overview's panel: where a source lies, and how
-    its class is drawn, by rings or, where those would crowd, by the fill"""
+def terms_legend(ax, cutoff, crowded, below):
+    """The legend beside the overview's panel: the color says where a source
+    lies, the fill of its marker its class; ``below`` sources are off the
+    bottom of the panel"""
     from matplotlib.lines import Line2D
-    size = 6 if crowded else 8
+    size = CROWD_PT if crowded else FOUND_PT
     handles = [Line2D([], [], ls='', marker='o', ms=size, mec=INSIDE, mfc=INSIDE),
                Line2D([], [], ls='', marker='s', ms=size, mec=OUTSIDE, mfc=OUTSIDE),
-               Line2D([], [], ls='', marker='o', ms=4, mec='0.72', mfc='0.72')]
-    texts = ['inside its Fermi 95% ellipse', 'outside it', 'under the cutoff']
-    gray = {'inside': True}
+               Line2D([], [], ls='', marker='o', ms=size, mec=FADED, mfc=FADED)]
+    texts = ['blue: inside its Fermi 95% ellipse', 'orange: outside it', f'gray: under LR {cutoff:g}']
     for kind in FOUND:
-        if crowded:
-            style = crowd_style(gray, kind)
-            style['mec'] = '0.3'
-            if style['mfc'] != 'white':
-                style['mfc'] = '0.3'
-            handles.append(Line2D([], [], ls='', **style))
-        else:
-            handles.append(class_rings(ax, [], [], kind))
+        handles.append(class_handle(kind, size))
         texts.append(kind)
+    if below:
+        handles.append(Line2D([], [], ls='', marker='v', ms=4, mec=FADED, mfc=FADED))
+        texts.append(f'{below} further down, off the plot')
     ax.legend(handles, texts, loc='upper left', bbox_to_anchor=(1.05, 0.64), frameon=False, fontsize=7.5,
               labelspacing=1.1, handlelength=2.2)
 
@@ -227,7 +241,12 @@ def fermi_pages(pdf, plt, entry, cutoff, circle_arcmin, sigma_per_95, page, page
         if name in entry['ratios']:
             ratios = ', '.join(f'{lr:.2f}' for lr in entry['ratios'][name])
             labels[name] = f'{name}: LR {ratios}'
-    names, marks, pushes = fermi_panel(ax, panel, circle_arcmin, labels, sigma_per_95)
+    # a found center with every one of its ratios under the cutoff is drawn gray
+    faded = []
+    for name, ratios in entry['ratios'].items():
+        if max(ratios) < cutoff:
+            faded.append(name)
+    names, marks, pushes = fermi_panel(ax, panel, circle_arcmin, labels, sigma_per_95, faded)
     for item in items:
         for center in panel['centers']:
             if center['name'] == item['row']['field']:
@@ -237,7 +256,7 @@ def fermi_pages(pdf, plt, entry, cutoff, circle_arcmin, sigma_per_95, page, page
     ax.tick_params(labelsize=7)
     ax.set_xlabel('arcmin east of the Fermi position', fontsize=8)
     ax.set_ylabel('arcmin north', fontsize=8)
-    map_legend(ax, panel, cutoff)
+    map_legend(ax, panel, cutoff, faded)
     top = 1.2 + MAP_IN + 0.55
     for item in items[:ROWS_WITH_MAP]:
         source_row(fig, top, item)
@@ -275,7 +294,7 @@ def list_lines(fig, top, listed, first):
         text_at(fig, MARGIN_IN + x, top, heading, fontsize=8, fontweight='bold', ha=side)
     for k, (row, page) in enumerate(listed):
         y = top + LINE_IN * (k + 1.2)
-        values = [str(first + k), row['fermi'], source_name(row), row['class'], row['session'], f"{row['lr']:.2f}", str(page)]
+        values = [str(first + k), row['fermi'], row['field'], row['class'], row['session'], f"{row['lr']:.2f}", str(page)]
         for (x, heading, side), value in zip(LIST_COLUMNS, values):
             text_at(fig, MARGIN_IN + x, y, value, fontsize=8, ha=side)
 
@@ -322,16 +341,16 @@ def shortlist_pdf(out, cutoff, sessions, points, entries, circle_arcmin, sigma_p
                 text_at(fig, MARGIN_IN + x, top + LINE_IN * (k + 1.2), str(value), fontsize=8, ha=side)
         top += LINE_IN * (len(sessions) + 1.2) + 0.45
         ax = axes_at(fig, MARGIN_IN + 0.55, top, 4.6, 3.9)
-        names, marks, pushes = [], [], []
+        names, marks, pushes, below = [], [], [], 0
         crowded = len(passing) > NAMED_MOST
         if points:
-            names, marks, pushes = terms_panel(ax, points, cutoff=cutoff, label_pt=8, tick_pt=7, crowded=crowded)
+            names, marks, pushes, below = terms_panel(ax, points, cutoff=cutoff, label_pt=8, tick_pt=7, crowded=crowded)
         note = ('LR = position term / chance sources.\n\nUp is closer to the Fermi position,\n'
                 'left is a brighter and so rarer\nsource.')
         if crowded:
             note += '\n\nThe list has the names.'
         text_at(fig, MARGIN_IN + 5.45, top + 0.05, note, fontsize=7.5, linespacing=1.45)
-        terms_legend(ax, crowded)
+        terms_legend(ax, cutoff, crowded, below)
         top += 3.9 + 0.75
         list_lines(fig, top, listed[:LIST_FIRST], 1)
         footer(fig, BACKGROUND_NOTE, 1, pages)

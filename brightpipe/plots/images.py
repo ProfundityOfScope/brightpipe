@@ -1,10 +1,12 @@
 """Plots of the images: the per-split quicklook and the catalog step's
 detections sheet, band offsets, peak positions, rms check and peak histograms."""
 
+import textwrap
+
 import numpy as np
 
-from ..classes import FOUND
-from .style import mpl, ant_color, LOWER, UPPER
+from ..classes import FOUND, NONE
+from .style import mpl, ant_color, class_fill, LOWER, UPPER, SUBBAND_COLORS, INK, QUIET, TEXT_FLOOR_PT
 
 
 def beam_patch(beam, xy, color):
@@ -109,7 +111,8 @@ def image_quicklook(image, psf, cell_mas, peak_xy, out, beam=None, uv=None, titl
 
 HIST_REACH = 2.0          # the peak histogram's axis ends at this times its noise scale
 PANEL_IN = 1.4            # side of a detections-sheet panel, inches
-FIELDS_PER_ROW = 4        # fields side by side on the detections sheet
+LEGEND_CHARS = 80         # the detections sheet wraps a legend entry to this many characters, its width
+FIELDS_PER_ROW = 2        # fields side by side on the detections sheet, which keeps it under style.PRINT_WIDTH_IN
 SCALE_BARS = (1, 2, 5, 10, 20, 50, 100, 200, 500)    # mas; the longest under half a panel's half-width is drawn
 
 
@@ -121,7 +124,7 @@ def scale_bar(ax, half):
             length = value
     x0, y0 = -0.9 * half, -0.86 * half
     ax.plot([x0, x0 + length], [y0, y0], color='white', lw=1.4)
-    ax.text(x0 + length / 2, y0 + 0.05 * half, f'{length} mas', color='white', fontsize=5.5, ha='center', va='bottom')
+    ax.text(x0 + length / 2, y0 + 0.05 * half, f'{length} mas', color='white', fontsize=TEXT_FLOOR_PT, ha='center', va='bottom')
 
 
 MATCH_GREEN = '#7CFC00'     # the match ellipse on an image panel
@@ -214,7 +217,7 @@ def detections_sheet(rows, out, classes, title=None, match=None):
             placed.append((row, line, column))
             column += 1
     nrow = line + 1
-    left, right, top, bottom, between = 0.3, 0.3, 0.5, 0.55, 0.3
+    left, right, top, bottom, between = 0.3, 0.3, 0.5, 1.05, 0.3     # the bottom holds the legend, a line per entry
     above, below, head = 0.55, 0.15, 0.5     # over a block: its name and band lines; under it; over a class: its heading
     block = ncol * PANEL_IN
     width = left + per_row * block + (per_row - 1) * between + right
@@ -245,12 +248,41 @@ def detections_sheet(rows, out, classes, title=None, match=None):
     handles = [Line2D([], [], marker='o', ls='', mfc='none', mec='c', ms=8, label='the peak counted in each band'),
                Line2D([], [], color='0.3', lw=1.0, label='beam, lower left; north up, east left')]
     if match:
-        handles.insert(0, Line2D([], [], color=MATCH_GREEN, lw=1.2, label=match))
-    fig.legend(handles=handles, loc='lower center', bbox_to_anchor=(0.5, 0.1 / height), ncol=3, frameon=False, fontsize=7.5)
+        handles.insert(0, Line2D([], [], color=MATCH_GREEN, lw=1.2, label=textwrap.fill(match, LEGEND_CHARS)))
+    fig.legend(handles=handles, loc='lower left', bbox_to_anchor=(left / width, 0.08 / height), ncol=1, frameon=False,
+               fontsize=7.5)
     fig.suptitle(title or 'Detections', fontsize=10, y=1 - 0.2 / height)
     fig.savefig(out, dpi=120)
     plt.close(fig)
     return out
+
+
+FOUND_MS = 6.5           # marker of a field with something found, in the scatter plots of the catalog step
+QUIET_MS = 3.0           # and of one with nothing
+
+
+def class_marker(kind, color):
+    """Marker of a point of the catalog step's scatter plots: a field with
+    something found is large and carries its class in the fill, as on the
+    association plots; one with nothing is a small full dot."""
+    fill = class_fill(kind, color)
+    if fill is None:
+        return {'marker': 'o', 'ms': QUIET_MS, 'mec': color, 'mfc': color, 'mew': 0.0}
+    style = {'marker': 'o', 'ms': FOUND_MS, 'mec': color, 'mew': 1.2}
+    style.update(fill)
+    return style
+
+
+def class_handles(kinds, nothing):
+    """Legend entries, in ink, for the classes among ``kinds`` and for the
+    small dot of a field with nothing found, labeled ``nothing``"""
+    from matplotlib.lines import Line2D
+    handles = []
+    for kind in FOUND:
+        if kind in kinds:
+            handles.append(Line2D([], [], ls='', label=kind, **class_marker(kind, INK)))
+    handles.append(Line2D([], [], ls='', label=nothing, **class_marker(NONE, INK)))
+    return handles
 
 
 LABEL_GAP = 0.065        # least distance between two labels of 11_peak_positions, in half-widths of the plot
@@ -261,21 +293,22 @@ def peak_positions(points, out, title=None):
     """Where the brightest pixel of every science image falls in its search
     box: noise peaks land anywhere, so a crowd at the center or along an edge
     is an artifact. ``points`` = [(field, subband, east mas, north mas, snr,
-    class, box half-width arcsec)]; fields with a detection are filled, and
-    named while there are few enough of them for the names to fit."""
+    class, box half-width arcsec)]; the color is the subband, a field with
+    something found is large with its class in the fill, and named while
+    there are few enough of them for the names to fit."""
     if not points:
         return None
     plt = mpl()
-    colors = {'lower': LOWER, 'upper': UPPER}
     fig, ax = plt.subplots(figsize=(6.4, 6.4))
     boxes = sorted(set(round(p[6], 2) for p in points))
     for box in (boxes[0], boxes[-1]):
-        ax.plot([box, -box, -box, box, box], [-box, -box, box, box, -box], color='#1a1a1a', lw=0.8, ls='--', alpha=0.6)
+        ax.plot([box, -box, -box, box, box], [-box, -box, box, box, -box], color=INK, lw=0.8, ls='--', alpha=0.6)
     named = {}        # one label per detected field, with the SNR of each subband
+    kinds = set()
     for field, sb, east, north, snr, kind, box in points:
-        color = colors.get(sb, '#444444')
         found = kind in FOUND
-        ax.plot(east / 1e3, north / 1e3, 'o', ms=5, color=color, mfc=color if found else 'none', mew=1.0)
+        ax.plot(east / 1e3, north / 1e3, ls='', zorder=3 if found else 2, **class_marker(kind, SUBBAND_COLORS[sb]))
+        kinds.add(kind)
         if found:
             named.setdefault(field, []).append((east / 1e3, north / 1e3, snr))
     edge = boxes[-1] * 1.08
@@ -304,12 +337,11 @@ def peak_positions(points, out, title=None):
     ax.set_aspect('equal')
     ax.set_xlabel('arcsec east of the phase center')
     ax.set_ylabel('arcsec north')
-    handles = [plt.Line2D([], [], marker='o', ls='', color=LOWER, mfc='none', label='lower'),
-               plt.Line2D([], [], marker='o', ls='', color=UPPER, mfc='none', label='upper'),
-               plt.Line2D([], [], marker='o', ls='', color='#444444',
-                          label=f'field with a detection or candidate ({len(named)})'),
-               plt.Line2D([], [], color='#1a1a1a', lw=0.8, ls='--', alpha=0.6,
-                          label=f'search box, {boxes[0]:g}" to {boxes[-1]:g}" half-width')]
+    handles = [plt.Line2D([], [], marker='o', ls='', ms=5, color=LOWER, label='lower'),
+               plt.Line2D([], [], marker='o', ls='', ms=5, color=UPPER, label='upper')]
+    handles += class_handles(kinds, 'small: nothing found')
+    handles.append(plt.Line2D([], [], color=INK, lw=0.8, ls='--', alpha=0.6,
+                              label=f'search box, {boxes[0]:g}" to {boxes[-1]:g}" half-width'))
     ax.legend(handles=handles, frameon=False, fontsize=7, loc='upper center', bbox_to_anchor=(0.5, -0.1), ncol=2)
     ax.set_title(title or 'Peak positions', fontsize=9)
     fig.tight_layout()
@@ -329,12 +361,14 @@ def band_offsets(points, out, majors, minors, title=None):
     floor = 0.03          # log axes: an exact agreement is drawn here
     fig, ax = plt.subplots(figsize=(6.6, 5.8))
     n_noise = 0
+    kinds = set()
     for field, kind, along, across in points:
         found = kind in FOUND
         if not found:
             n_noise += 1
+        kinds.add(kind)
         x, y = max(across, floor), max(along, floor)
-        ax.plot(x, y, 'o', ms=7 if found else 4.5, color=UPPER if found else LOWER, mfc=UPPER if found else 'none')
+        ax.plot(x, y, ls='', zorder=3 if found else 2, **class_marker(kind, INK if found else QUIET))
         if found:
             ax.annotate(field, (x, y), xytext=(6, 4), textcoords='offset points', fontsize=7)
     t = np.linspace(0, np.pi / 2, 200)
@@ -343,10 +377,10 @@ def band_offsets(points, out, majors, minors, title=None):
     ax.set_yscale('log')
     ax.set_xlabel('offset between the two subbands across the beam (minor axes)')
     ax.set_ylabel('offset along the beam (major axes)')
-    handles = [plt.Line2D([], [], marker='o', ls='', color=UPPER, label='field with a detection or candidate'),
-               plt.Line2D([], [], marker='o', ls='', color=LOWER, mfc='none',
-                          label=f'nothing detected: two unrelated noise peaks ({n_noise} fields)'),
-               plt.Line2D([], [], color='#2ca02c', lw=1.3, label=f'match ellipse, {majors:g} majors by {minors:g} minors')]
+    handles = class_handles(kinds, f'small: nothing found, two unrelated noise peaks ({n_noise} fields)')
+    handles[-1].set_color(QUIET)
+    handles.append(plt.Line2D([], [], color='#2ca02c', lw=1.3,
+                              label=f'match ellipse, {majors:g} majors by {minors:g} minors'))
     ax.legend(handles=handles, frameon=False, fontsize=7.5, loc='lower right')
     ax.set_title(title or 'Band offsets', fontsize=9)
     fig.tight_layout()
@@ -406,12 +440,13 @@ def place_names(ax, names, points, size=7, push=None):
 def rms_check(points, out, title=None):
     """Dirty-image rms against the rms predicted from the visibilities, one
     point per science split; ``points`` = [(field, subband, predicted, measured, class)].
-    A detected field, or one with a band a quarter off the prediction, is
-    named once and its subbands are joined by a pale line."""
+    The color is the subband, and a field with something found is large
+    with its class in the fill. Such a field, or one with a band a quarter
+    off the prediction, is named once and its subbands are joined by a pale
+    line."""
     if not points:
         return None
     plt = mpl()
-    colors = {'lower': LOWER, 'upper': UPPER}
     pale = '0.75'
     fig, ax = plt.subplots(figsize=(6, 5.6))
     by_field = {}
@@ -428,8 +463,8 @@ def rms_check(points, out, title=None):
             far = max(bands, key=lambda band: abs(np.log(band[2] / band[1])))     # the band furthest off the line
             names.append((field, far[1] * 1e6, far[2] * 1e6))
         for sb, pred, rms, kind in bands:
-            color = colors.get(sb, '#444444')
-            ax.plot(pred * 1e6, rms * 1e6, 'o', ms=4, color=color, mfc=color if kind != 'none' else 'white', zorder=2)
+            ax.plot(pred * 1e6, rms * 1e6, ls='', zorder=3 if kind in FOUND else 2,
+                    **class_marker(kind, SUBBAND_COLORS[sb]))
     lo = min(min(p[2], p[3]) for p in points) * 1e6 * 0.8
     hi = max(max(p[2], p[3]) for p in points) * 1e6 * 1.25
     ax.plot([lo, hi], [lo, hi], color='#1a1a1a', lw=0.8, alpha=0.6, zorder=0)
@@ -439,10 +474,10 @@ def rms_check(points, out, title=None):
     ax.set_ylim(lo, hi)
     ax.set_xlabel('predicted natural-weighting rms (uJy)')
     ax.set_ylabel('dirty-image robust rms (uJy)')
-    handles = [plt.Line2D([], [], marker='o', ls='', color=LOWER, label='lower'),
-               plt.Line2D([], [], marker='o', ls='', color=UPPER, label='upper'),
-               plt.Line2D([], [], marker='o', ls='', color='#444444', mfc='none', label='nothing detected'),
-               plt.Line2D([], [], color=pale, lw=1.0, label='the two subbands of a named field')]
+    handles = [plt.Line2D([], [], marker='o', ls='', ms=5, color=LOWER, label='lower'),
+               plt.Line2D([], [], marker='o', ls='', ms=5, color=UPPER, label='upper')]
+    handles += class_handles({p[4] for p in points}, 'small: nothing found')
+    handles.append(plt.Line2D([], [], color=pale, lw=1.0, label='the two subbands of a named field'))
     ax.legend(handles=handles, frameon=False, fontsize=8)
     ax.set_title(title or 'rms check', fontsize=9)
     fig.tight_layout()
@@ -473,8 +508,9 @@ def snr_hist(pos, neg, out, clean_snr, detect_snr, title=None):
     label = 'brightest pixel'
     if beyond:
         label += f' ({beyond} above {last:g} in the last bin)'
-    ax.hist(np.minimum(pos, last - 0.01), bins=bins, histtype='step', lw=1.6, color=UPPER, label=label)
-    ax.hist(neg, bins=bins, histtype='step', lw=1.6, color=LOWER, label='most negative pixel, sign flipped')
+    ax.hist(neg, bins=bins, histtype='stepfilled', color='0.78', ec='0.5', lw=0.8,
+            label='most negative pixel, sign flipped')
+    ax.hist(np.minimum(pos, last - 0.01), bins=bins, histtype='step', lw=1.6, color=INK, label=label)
     drop = 0                                  # each label a line lower, so close thresholds stay readable
     for value, name in ((clean_snr, 'cleaned from'), (detect_snr, 'detected from')):
         ax.axvline(value, color='#1a1a1a', lw=0.8, ls='--', alpha=0.6)

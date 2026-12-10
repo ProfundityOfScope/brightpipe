@@ -9,7 +9,6 @@ FLAG_STAGES = ('applycal', 'rflag')    # flag-report stages this step writes
 
 import os
 import numpy as np
-import casatools as ctools
 import casatasks as ctasks
 
 from .. import flags, layout, ms, plots
@@ -20,7 +19,6 @@ from .imaging import clear_products
 
 def run(ctx):
     vis = ctx.ms
-    cfg = ctx.config
 
     # Start from the flags the bandpass step left, so a rerun is repeatable
     flags.restore_flags(vis, bandpass.FLAG_VERSION)
@@ -52,18 +50,24 @@ def run(ctx):
     with ms.open_msmd(vis) as msmd:
         field_ids = msmd.fieldsforscans(msmd.scannumbers())
         fields = sorted(set(msmd.namesforfields(field_ids)))
+    if ctx.field_subset is None:
+        ctx.sources = {}                  # a field subset run keeps the records of the other fields
+    else:
+        have = [schedule.normalize(f) for f in fields]
+        missing = [name for name in ctx.field_subset if name not in have]
+        if missing:
+            raise RuntimeError(f'[applysplit] --fields names no field with data: {", ".join(missing)}')
     fields = [f for f in fields if ctx.wanted(f)]
 
     # --- Split every (field, subband), measure, record
     os.makedirs(ctx.path(layout.SPLITS), exist_ok=True)
-    ctx.sources = {}
     for field in fields:
         is_cal = not ctx.is_science(field)
         info = ctx.field_info(field) or {}
         offset = info.get('pointing_offset_arcmin')
         ctx.sources[field] = {}
 
-        for subband, spw in cfg.subbands.items():
+        for subband, spw in layout.SUBBANDS.items():
             outvis_rel = layout.split_ms(field, subband)
             outvis = ctx.path(outvis_rel)
 
@@ -90,12 +94,10 @@ def run(ctx):
                 'freq': mean_freq,
                 'path': outvis_rel,
                 'is_cal': is_cal,
-                # from the schedule (key file); pb_gain is informational
+                # from the schedule (key file); the catalog step turns the offset into a primary-beam gain
                 'pointing': info.get('pointing'),
                 'vlass': info.get('vlass'),
                 'pointing_offset_arcmin': offset,
-                'pb_gain': (schedule.pb_gain(offset, mean_freq)
-                            if offset is not None else None),
                 'duplicate_of': info.get('duplicate_of'),
                 'flagged': float(flagged),
                 'ant_flagged': stats['ant_flagged'],
@@ -162,13 +164,9 @@ def _noise_stats(vis):
     return stats
 
 
-def _phasecenter(vis, field_id=0):
+def _phasecenter(vis):
     with ms.open_msmd(vis) as msmd:
-        pc = msmd.phasecenter(field_id)
-    qa = ctools.quanta()
-    ra = qa.convert(pc['m0'], 'deg')['value'] % 360
-    dec = qa.convert(pc['m1'], 'deg')['value']
-    return float(ra), float(dec)
+        return ms.phase_center_deg(msmd, 0)
 
 
 def _frequencies(vis):

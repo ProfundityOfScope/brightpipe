@@ -1,5 +1,6 @@
 """
-Run the steps listed in a session's config.json that are not complete yet.
+Run the steps that are not complete yet in a session directory, in the order
+of config.ALL_STEPS.
 
     python -m brightpipe.pipeline [session_dir] [-f step] [-r] [--fields A,B]
 
@@ -14,7 +15,8 @@ import importlib
 import argparse as ap
 from datetime import datetime, timezone
 
-from brightpipe import flags, layout, summary
+from brightpipe import flags, layout, provenance, schedule, summary
+from brightpipe.config import ALL_STEPS
 from brightpipe.context import PipelineContext
 
 
@@ -31,22 +33,36 @@ def forget_products(ctx, names):
     flags.drop_flag_stages(ctx, stages)
 
 
+# The steps that work field by field. A --fields run does them for its fields
+# only and does not mark them complete, so the next plain run does every field.
+SUBSET_STEPS = ('applysplit', 'imaging', 'catalog', 'association')
+
+
 def start_log(ctx):
     """Send the CASA log of this run to logs/ instead of the current directory"""
-    try:
-        from casatasks import casalog
-    except ImportError:          # the CASA-free checks
-        return None
     os.makedirs(ctx.path(layout.LOGS), exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')
     new = ctx.path(layout.LOGS, f'casa-{stamp}.log')
-    old = casalog.logfile()
-    casalog.setlogfile(new)
-    # the log CASA opened at import holds only its banner; drop it
-    if old and os.path.exists(old) and os.path.getsize(old) < 50000:
-        os.remove(old)
+    if not layout.send_casa_log(new):
+        return None
     print(f'[pipeline] CASA log: {os.path.relpath(new, ctx.workdir)}')
     return new
+
+
+def check_inputs(ctx):
+    """Record the files in input/ when there is no record or the import is
+    due again; otherwise say so when they no longer match the record, which
+    keeps naming what the MS was made from"""
+    now = provenance.inputs(ctx)
+    if not now:
+        return              # nothing staged yet: prepwork has not run
+    if ctx.inputs is None or not ctx.is_complete('importdata'):
+        ctx.inputs = now
+        return
+    changed = provenance.changed_inputs(ctx.inputs, now)
+    if changed:
+        print(f'[pipeline] warning: {layout.INPUT}/ no longer matches what was imported: {", ".join(changed)}; '
+              f'rerun with -f prepwork to take the files up')
 
 
 def duration(seconds):
@@ -57,32 +73,50 @@ def duration(seconds):
     return f'{minutes}m{secs:02d}s'
 
 
+def subset_names(ctx, fields):
+    """The names given to --fields as the MS has them; raises on one the
+    schedule does not know (checked again against the data by applysplit,
+    for a session prepwork has not read yet)"""
+    names = []
+    for name in fields:
+        names.append(schedule.normalize(name))
+    if os.path.exists(ctx.path(layout.SCHEDULE)):
+        unknown = [name for name in names if schedule.info_of(ctx.schedule(), name) is None]
+        if unknown:
+            raise ValueError(f'--fields names no field of this session: {", ".join(unknown)}')
+    return names
+
+
 def main(workdir=None, restart=False, restart_from=None, fields=None):
     ctx = PipelineContext.load(workdir, restart=restart)
-    ctx.config.validate()
     start_log(ctx)
-    ctx.field_subset = list(fields) if fields else None
+    ctx.field_subset = subset_names(ctx, fields) if fields else None
     if ctx.field_subset:
         print(f'[pipeline] field subset: {", ".join(ctx.field_subset)}')
 
-    steps = ctx.config.steps
+    steps = ALL_STEPS
     if restart_from:
         if restart_from not in steps:
-            raise ValueError(f'{restart_from!r} is not in config.steps {steps}')
+            raise ValueError(f'{restart_from!r} is not a step: {", ".join(steps)}')
         later = steps[steps.index(restart_from):]
         for name in later:
             ctx.status.pop(name, None)
+            ctx.ran.pop(name, None)
         forget_products(ctx, later)
         print(f'[pipeline] restarting from {restart_from}')
+    check_inputs(ctx)
+    software = provenance.software()
+    print(f'[pipeline] {provenance.describe(software)}')
     ctx.save()
 
     t_run = time.time()
+    trial = []          # the steps a field subset run did for its fields only: run, not complete
     for name in steps:
         if ctx.is_complete(name):
             print(f'[pipeline] {name}: already complete, skipping')
             continue
         mod = importlib.import_module(f'brightpipe.steps.{name}')
-        missing = [r for r in getattr(mod, 'REQUIRES', ()) if not ctx.is_complete(r)]
+        missing = [r for r in getattr(mod, 'REQUIRES', ()) if not ctx.is_complete(r) and r not in trial]
         if missing:
             raise RuntimeError(f'[pipeline] {name} needs {missing} complete first '
                                f'(status: {[s for s, v in ctx.status.items() if v]})')
@@ -90,11 +124,25 @@ def main(workdir=None, restart=False, restart_from=None, fields=None):
         t0 = time.time()
         mod.run(ctx)
         ctx.durations[name] = round(time.time() - t0, 1)
-        ctx.mark_complete(name)
+        if name in ('prepwork', 'importdata'):
+            ctx.inputs = provenance.inputs(ctx)
+        if ctx.field_subset and name in SUBSET_STEPS:
+            trial.append(name)
+            ctx.save()
+        else:
+            ctx.ran[name] = dict(software, finished=provenance.stamp())
+            ctx.mark_complete(name)
         summary.write(ctx)
         print(f'[pipeline] {name}: done in {duration(ctx.durations[name])}')
+    if trial:
+        print(f'[pipeline] field subset run: {", ".join(trial)} did only {", ".join(ctx.field_subset)} '
+              f'and stay open; a run without --fields does every field')
+    elif ctx.field_subset:
+        print('[pipeline] --fields changed nothing: no step that works field by field was due; name one with -f')
+        ctx.field_subset = None
+        ctx.save()
     done = sum(ctx.status.get(s, False) for s in steps)
-    print(f'[pipeline] {ctx.session_id or os.path.basename(ctx.workdir)}: {done}/{len(steps)} steps '
+    print(f'[pipeline] {ctx.session_name}: {done}/{len(steps)} steps '
           f'complete, this run {duration(time.time() - t_run)}')
     return ctx
 
@@ -105,7 +153,8 @@ if __name__ == '__main__':
     parser.add_argument('-r', '--restart', action='store_true', help='ignore existing state.json (config.json is kept)')
     parser.add_argument('-f', '--from', dest='restart_from', default=None, help='rerun from this step onward')
     parser.add_argument('--fields', default=None,
-                        help='comma-separated field names; applysplit, imaging and the catalog handle only these')
-    args, _ = parser.parse_known_args()
+                        help='comma-separated field names for a trial: applysplit, imaging and the catalog handle only these, '
+                             'and are not marked complete')
+    args = parser.parse_args()
     subset = args.fields.split(',') if args.fields else None
     main(workdir=args.workdir, restart=args.restart, restart_from=args.restart_from, fields=subset)

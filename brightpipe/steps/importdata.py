@@ -7,7 +7,7 @@ Order, and why:
   schedule check on the raw MS (a field the schedule cannot explain stops
   the step here, before the slow part) -> online flags from FLAG_CMD
   (onlineflags.apply, one flagdata pass, flagbackup=False) -> flag summary
-  -> listobs -> split(width=chan_avg, timebin=time_avg) -> listobs ->
+  -> listobs -> split(width=CHAN_AVG, timebin=TIME_AVG) -> listobs ->
   delete the raw MS and any .flagversions beside it -> flagmanager save
   'Original' on the averaged MS -> flag report.
 
@@ -40,10 +40,18 @@ MS_RAW = layout.RAW_MS
 MS_AVG = layout.SESSION_MS
 ONLINE_FLAG_LIST = layout.report('online_flags.txt')
 
+# 2 MHz channels and 2 s integrations put the 10%-smearing radius near 3",
+# enough for the search box (imaging.BOX_ARCSEC); widening the box much
+# beyond that means reducing these and importing again.
+CHAN_AVG = 32             # 2048 -> 64 channels
+TIME_AVG = '2s'           # 0.25 s -> 2 s
+# Online-flag reasons that hit one subband only: synthesizer 1 drives the
+# 8.4 GHz LO, the upper subband in this setup (sched .sum: 'VLBA Synth= 8.4 3.6 8.4').
+ONLINE_FLAG_SPW = {'Syn 1 out of lock': layout.SUBBANDS['upper'],
+                   'Syn 2 out of lock': layout.SUBBANDS['lower']}
+
 
 def run(ctx):
-    cfg = ctx.config
-
     # Identify all idifits files
     idifits_paths = sorted(glob(ctx.path(layout.INPUT, '*.idifits')))
     if not idifits_paths:
@@ -69,7 +77,7 @@ def run(ctx):
     check_fields(ctx, ms_raw)
 
     # --- Online flags on the raw MS, one pass, no flag backup
-    stats = onlineflags.apply(ms_raw, ctx.path(ONLINE_FLAG_LIST), spw_map=cfg.online_flag_spw)
+    stats = onlineflags.apply(ms_raw, ctx.path(ONLINE_FLAG_LIST), spw_map=ONLINE_FLAG_SPW)
     print(f"[importdata] online flags: {stats['rows']} rows -> "
           f"{stats['commands']} commands in {stats['seconds']:.0f} s")
     ctx.online_flags = {'rows': stats['rows'], 'commands': stats['commands']}
@@ -82,8 +90,8 @@ def run(ctx):
         vis=ms_raw,
         outputvis=ms_avg,
         datacolumn='data',
-        width=cfg.chan_avg,
-        timebin=cfg.time_avg
+        width=CHAN_AVG,
+        timebin=TIME_AVG
     )
     _listobs(ctx, ms_avg, layout.report('lobs_avg.txt'))
 
@@ -139,15 +147,12 @@ def check_fields(ctx, vis, max_sep_arcsec=1.0):
     """Raise if the MS has a field with data that neither the schedule nor
     config.field_roles explains; warn when a field's phase center is more
     than ``max_sep_arcsec`` from the key-file position."""
-    qa = ctools.quanta()
     with ms.open_msmd(vis) as msmd:
         ids = sorted(set(msmd.fieldsforscans(msmd.scannumbers())))
         names = list(msmd.namesforfields(ids))
         centers = {}
         for i, n in zip(ids, names):
-            pc = msmd.phasecenter(i)
-            centers[n] = (qa.convert(pc['m0'], 'deg')['value'] % 360,
-                          qa.convert(pc['m1'], 'deg')['value'])
+            centers[n] = ms.phase_center_deg(msmd, i)
 
     fields = ctx.schedule()
     bad = schedule.unexplained_fields(fields, names, ctx.config.field_roles)

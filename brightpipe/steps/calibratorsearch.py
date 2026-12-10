@@ -127,7 +127,7 @@ def run(ctx):
         failed = 0
         for ant in refants:
             present = [s for s in cal_scans if names.index(ant) in scans[s]['ants']]
-            for spw in cfg.subbands.values():
+            for spw in layout.SUBBANDS.values():
                 for scan in present:
                     try:
                         ctasks.fringefit(vis=vis, caltable=search_tb, spw=spw, scan=str(scan),
@@ -156,7 +156,7 @@ def run(ctx):
               f'combinations scored, {failed} fits found no fringe')
 
     ctasks.rmtables(sbd_file)
-    for spw in cfg.subbands.values():
+    for spw in layout.SUBBANDS.values():
         ctasks.fringefit(vis=vis, caltable=sbd_file, spw=spw, scan=ctx.sbd_scan, solint='inf',
                          zerorates=True, refant=ctx.refant, minsnr=MINSNR,
                          append=os.path.exists(sbd_file), globalsolve=True, parang=True,

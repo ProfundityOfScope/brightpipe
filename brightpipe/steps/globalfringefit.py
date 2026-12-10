@@ -76,7 +76,6 @@ def solution_summary(table, scans, ctx):
 
 def run(ctx):
     vis = ctx.ms
-    cfg = ctx.config
     gff = ctx.path(GFF_FILE)
     # Solve on the flagging step's flags, whatever a later step left behind
     flags.restore_flags(vis, flagging.FLAG_VERSION)
@@ -106,11 +105,11 @@ def run(ctx):
 
     # one solve per subband, its spws as a single band
     ctasks.rmtables(gff)
-    for sb, spw in cfg.subbands.items():
+    for sb, spw in layout.SUBBANDS.items():
         print(f'[gff] subband {sb} (spw {spw}), combine=spw')
         ctasks.fringefit(spw=spw, combine='spw', append=os.path.exists(gff), **common)
 
-    ctx.register(CalTable(GFF_FILE, GFF_INTERP, subband_spwmap(cfg.subbands, nspw), 'gff'))
+    ctx.register(CalTable(GFF_FILE, GFF_INTERP, subband_spwmap(layout.SUBBANDS, nspw), 'gff'))
     ctx.fringefit = solution_summary(gff, ms.scan_info(vis), ctx)
     for w in ctx.fringefit['weak_scans']:
         print(f"[gff] scan {w['scan']} ({w['field']}): {w['solved']:.0%} of solutions kept; "

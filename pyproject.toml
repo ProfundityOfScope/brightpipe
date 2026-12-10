@@ -1,24 +1,33 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "brightpipe"
-version = "0.3"
+dynamic = ["version"]
 description = "VLBA calibration, imaging and source-fitting pipeline for the BrightOnes Fermi follow-up"
-requires-python = ">=3.8"
+requires-python = ">=3.12"
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
 dependencies = [
     "numpy",
+    "scipy",
     "astropy",
     "matplotlib",
     "casatasks",
     "casatools",
-    # "bdsf",   # PyBDSF is optional: the catalog step fits components with it when it is installed
 ]
+
+[project.optional-dependencies]
+# PyBDSF: the catalog step fits components with it when it is installed
+fit = ["bdsf"]
 
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["brightpipe*"]
+
+[tool.setuptools.dynamic]
+version = {attr = "brightpipe.__version__"}
 
 [tool.setuptools.package-data]
 brightpipe = ["data/*"]

@@ -26,7 +26,6 @@ from .images import image_quicklook, detections_sheet, band_offsets, peak_positi
 from .sky import sky_map, nearest_calibrators, fermi_sheet, association_sheet
 from .shortlist import shortlist_pdf
 
-PLOT_DIR = layout.PLOTS
 
 
 def _check_fields(ctx, sources):
@@ -59,22 +58,21 @@ def make_all(ctx, which=None, flag_stage=None, flag_before='apriori'):
     is the flag-report stage the by-scan plot shows against ``flag_before``
     (default: the last stage with per-scan data)."""
     from ..steps import calibratorsearch, globalfringefit, imaging   # here: the steps import this package
-    os.makedirs(ctx.path(PLOT_DIR), exist_ok=True)
-    cfg = ctx.config
+    os.makedirs(ctx.path(layout.PLOTS), exist_ok=True)
     made = []
 
     def want(name):
         return which is None or name in which
 
     rep = ctx.path(layout.FLAG_REPORT)
-    sid = ctx.session_code or ctx.session_id or ''
+    sid = ctx.session_name
     t0 = (ctx.observation or {}).get('start_s')
     if want('flags_by_stage') and os.path.exists(rep):
-        made.append(flag_waterfall(rep, ctx.path(layout.plot('flags_by_stage', 'flagging')), subbands=cfg.subbands,
+        made.append(flag_waterfall(rep, ctx.path(layout.plot('flags_by_stage', 'flagging')),
                                    title=f'{sid}: flagged fraction by stage, antenna and subband'))
     have_ms = ctx.session_ms and os.path.exists(ctx.ms)
     if want('flags_vs_time') and have_ms:
-        made.append(flag_occupancy(ctx.ms, ctx.path(layout.plot('flags_vs_time', 'flagging')), subbands=cfg.subbands, t0=t0,
+        made.append(flag_occupancy(ctx.ms, ctx.path(layout.plot('flags_vs_time', 'flagging')), t0=t0,
                                    title=f'{sid}: flagged fraction per 30 s bin by antenna and subband'
                                          + (f' after {flag_stage}' if flag_stage else '')
                                          + ' (vertical lines: scan starts)'))
@@ -119,7 +117,7 @@ def make_all(ctx, which=None, flag_stage=None, flag_before='apriori'):
         if want('vis_cal'):
             for field in _check_fields(ctx, sources):
                 paths = {}
-                for sb in cfg.subbands:
+                for sb in layout.SUBBANDS:
                     if split_path(field, sb):
                         paths[sb] = split_path(field, sb)
                 if paths:
@@ -130,7 +128,7 @@ def make_all(ctx, which=None, flag_stage=None, flag_before='apriori'):
             for field in sorted(sources):
                 if ctx.role(field) != 'amp_cal':
                     continue
-                for sb in cfg.subbands:
+                for sb in layout.SUBBANDS:
                     e = sources[field].get(sb)
                     if split_path(field, sb) and e['flagged'] < 1:
                         splits.append((field, sb, split_path(field, sb)))
@@ -164,7 +162,7 @@ def make_all(ctx, which=None, flag_stage=None, flag_before='apriori'):
             if f:
                 made.append(f)
     if want('weights') and have_ms:
-        made.append(weights_vs_time(ctx.ms, ctx.path(layout.plot('weights', 'applysplit')), subbands=cfg.subbands, t0=t0,
+        made.append(weights_vs_time(ctx.ms, ctx.path(layout.plot('weights', 'applysplit')), t0=t0,
                                     title=f'{sid}: visibility weights per antenna and scan after applycal'))
     for m in made:
         print(f'[plots] {os.path.relpath(m, ctx.workdir)}')

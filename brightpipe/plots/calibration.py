@@ -5,12 +5,12 @@ import os
 import json
 import numpy as np
 
-from .. import ms
-from .style import mpl, hours, gapped, ut_label, SPW_COLORS, LOWER, UPPER, FLAGGED
+from .. import layout, ms
+from .style import mpl, hours, gapped, ut_label, SPW_COLORS, LOWER, UPPER, FLAGGED, CALIBRATOR
 
 
 # ----------------------------------------------------------------------
-def flag_waterfall(report_path, out, subbands=None, title=None):
+def flag_waterfall(report_path, out, title=None):
     """Stages x antennas heatmap of flagged fraction from flagreport.json,
     plus a column per subband and a total. The number is in every cell."""
     plt = mpl()
@@ -18,13 +18,12 @@ def flag_waterfall(report_path, out, subbands=None, title=None):
         hist = json.load(f)
     stages = [e['stage'] for e in hist]
     ants = sorted({a for e in hist for a in e.get('antenna', {})})
-    subbands = subbands or {}
-    cols = ants + list(subbands) + ['total']
+    cols = ants + list(layout.SUBBANDS) + ['total']
     m = np.full((len(stages), len(cols)), np.nan)
     for i, e in enumerate(hist):
         for j, a in enumerate(ants):
             m[i, j] = e.get('antenna', {}).get(a, np.nan)
-        for j, (sb, sel) in enumerate(subbands.items()):
+        for j, (sb, sel) in enumerate(layout.SUBBANDS.items()):
             values = [e.get('spw', {}).get(str(s)) for s in ms.spw_ids(sel)]
             values = [v for v in values if v is not None]
             m[i, len(ants) + j] = np.mean(values) if values else np.nan
@@ -49,22 +48,19 @@ def flag_waterfall(report_path, out, subbands=None, title=None):
     return out
 
 
-def flag_occupancy(vis, out, subbands=None, bin_s=30.0, title=None, t0=None):
+def flag_occupancy(vis, out, bin_s=30.0, title=None, t0=None):
     """Per antenna, flagged fraction versus time in ``bin_s`` bins, one line
     per subband (spw group). Scan boundaries as faint vertical lines."""
     plt = mpl()
-    import casatools
-    subbands = subbands or {'lower': '0~3', 'upper': '4~7'}
-    tb = casatools.table()
-    tb.open(os.path.join(vis, 'ANTENNA')); names = list(tb.getcol('NAME')); tb.close()
-    tb.open(os.path.join(vis, 'DATA_DESCRIPTION')); dd_spw = tb.getcol('SPECTRAL_WINDOW_ID'); tb.close()
-    tb.open(vis)
-    try:
-        t = tb.getcol('TIME'); a1 = tb.getcol('ANTENNA1'); a2 = tb.getcol('ANTENNA2')
-        dd = tb.getcol('DATA_DESC_ID'); scan = tb.getcol('SCAN_NUMBER')
+    names = list(ms.column(os.path.join(vis, 'ANTENNA'), 'NAME'))
+    dd_spw = ms.column(os.path.join(vis, 'DATA_DESCRIPTION'), 'SPECTRAL_WINDOW_ID')
+    with ms.open_table(vis) as tb:
+        t = tb.getcol('TIME')
+        a1 = tb.getcol('ANTENNA1')
+        a2 = tb.getcol('ANTENNA2')
+        dd = tb.getcol('DATA_DESC_ID')
+        scan = tb.getcol('SCAN_NUMBER')
         flag = tb.getcol('FLAG')                      # (npol, nchan, nrow)
-    finally:
-        tb.close()
     frac = flag.reshape(-1, flag.shape[-1]).mean(axis=0)   # per-row flagged fraction
     spw = dd_spw[dd]
     t0 = float(t.min()) if t0 is None else float(t0)
@@ -72,10 +68,9 @@ def flag_occupancy(vis, out, subbands=None, bin_s=30.0, title=None, t0=None):
     edges = np.arange(0, h.max() + bin_s / 3600, bin_s / 3600)
     centers = 0.5 * (edges[1:] + edges[:-1])
 
-    def spw_set(sel):
-        lo, hi = (int(x) for x in sel.split('~')) if '~' in sel else (int(sel), int(sel))
-        return set(range(lo, hi + 1))
-    groups = {name: spw_set(sel) for name, sel in subbands.items()}
+    groups = {}
+    for name, sel in layout.SUBBANDS.items():
+        groups[name] = set(ms.spw_ids(sel))
     colors = [LOWER, UPPER] + SPW_COLORS[2:]
 
     # scan boundaries: the first sample of each scan, once per start time
@@ -100,7 +95,8 @@ def flag_occupancy(vis, out, subbands=None, bin_s=30.0, title=None, t0=None):
             ax.plot(centers, y, color=colors[k], lw=1.6, label=gname)
         for s in starts:
             ax.axvline(s, color='#1a1a1a', lw=0.3, alpha=0.25)
-        ax.set_ylim(-0.02, 1.02); ax.set_yticks([0, 0.5, 1])
+        ax.set_ylim(-0.02, 1.02)
+        ax.set_yticks([0, 0.5, 1])
         ax.set_ylabel(name, rotation=0, ha='right', va='center')
     axes[0].legend(loc='lower center', bbox_to_anchor=(0.5, 1.02), ncol=len(groups), frameon=False)
     axes[-1].set_xlabel(ut_label(t0))
@@ -113,25 +109,21 @@ def flag_occupancy(vis, out, subbands=None, bin_s=30.0, title=None, t0=None):
 
 
 def _caltable(path, param):
-    import casatools
-    tb = casatools.table()
-    tb.open(path)
-    try:
+    with ms.open_table(path) as tb:
         d = {'time': tb.getcol('TIME'), 'ant': tb.getcol('ANTENNA1'),
              'spw': tb.getcol('SPECTRAL_WINDOW_ID'), 'flag': tb.getcol('FLAG'),
              'val': tb.getcol(param)}
-    finally:
-        tb.close()
-    tb.open(os.path.join(path, 'ANTENNA')); d['names'] = list(tb.getcol('NAME')); tb.close()
+    d['names'] = list(ms.column(os.path.join(path, 'ANTENNA'), 'NAME'))
     return d
 
 
-def tsys_plot(caltable, out, clip=None, title=None, t0=None):
+def tsys_plot(caltable, out, title=None, t0=None):
     """Tsys solutions versus time, one panel per antenna, one color per spw;
-    flagged solutions in gray. Log y. Clip limits drawn if given."""
+    flagged solutions in gray. Log y."""
     plt = mpl()
     d = _caltable(caltable, 'FPARAM')
-    val = d['val'][0, 0, :]; flg = d['flag'][0, 0, :]
+    val = d['val'][0, 0, :]
+    flg = d['flag'][0, 0, :]
     t0 = float(d['time'].min()) if t0 is None else float(t0)
     h = hours(d['time'], t0)
     ants = sorted(set(d['ant'].tolist()))
@@ -140,8 +132,6 @@ def tsys_plot(caltable, out, clip=None, title=None, t0=None):
     good = val[~flg & (val > 0)]
     ymin = max(1.0, 0.7 * np.nanpercentile(good, 1)) if good.size else 1.0
     ymax = max(2 * np.nanpercentile(good, 99.5), 100) if good.size else 1000
-    if clip:
-        ymax = max(ymax, 1.5 * clip[1])
     for ax, a in zip(axes, ants):
         for s in sorted(set(d['spw'].tolist())):
             m = (d['ant'] == a) & (d['spw'] == s)
@@ -150,15 +140,12 @@ def tsys_plot(caltable, out, clip=None, title=None, t0=None):
             bad = m & flg
             if bad.any():
                 ax.plot(h[bad], np.clip(val[bad], ymin, ymax * 0.95), 'x', ms=3, color=FLAGGED, alpha=0.8)
-        if clip:
-            for c in clip:
-                ax.axhline(c, color='#1a1a1a', lw=0.6, ls='--', alpha=0.6)
-        ax.set_yscale('log'); ax.set_ylim(ymin, ymax)
+        ax.set_yscale('log')
+        ax.set_ylim(ymin, ymax)
         ax.set_ylabel(f'{d["names"][a]}\nTsys (K)')
     axes[0].legend(loc='lower center', bbox_to_anchor=(0.5, 1.02), ncol=8, frameon=False, fontsize=7, markerscale=2)
     axes[-1].set_xlabel(ut_label(t0))
-    fig.suptitle(title or f'Tsys solutions ({os.path.basename(caltable)}); gray x = flagged'
-                          + (f', dashed = clip {clip} K' if clip else ''), y=0.995)
+    fig.suptitle(title or f'Tsys solutions ({os.path.basename(caltable)}); gray x = flagged', y=0.995)
     fig.tight_layout(rect=(0, 0, 1, 0.97))
     fig.savefig(out, dpi=150)
     plt.close(fig)
@@ -170,7 +157,8 @@ def accor_plot(caltable, out, title=None, t0=None):
     antenna, one color per spw; flagged solutions in gray."""
     plt = mpl()
     d = _caltable(caltable, 'CPARAM')
-    amp = np.abs(d['val'][0, 0, :]); flg = d['flag'][0, 0, :]
+    amp = np.abs(d['val'][0, 0, :])
+    flg = d['flag'][0, 0, :]
     t0 = float(d['time'].min()) if t0 is None else float(t0)
     h = hours(d['time'], t0)
     ants = sorted(set(d['ant'].tolist()))
@@ -268,10 +256,7 @@ _SNR_SENTINEL = 999.0      # fringefit writes this on the reference antenna's ow
 
 
 def _fringe_table(path):
-    import casatools
-    tb = casatools.table()
-    tb.open(path)
-    try:
+    with ms.open_table(path) as tb:
         fp = tb.getcol('FPARAM')
         d = {'time': tb.getcol('TIME'), 'ant': tb.getcol('ANTENNA1'),
              'ref': tb.getcol('ANTENNA2'), 'spw': tb.getcol('SPECTRAL_WINDOW_ID'),
@@ -281,10 +266,8 @@ def _fringe_table(path):
              'phase': fp[_P_PHASE, 0, :].astype(float),
              'delay': fp[_P_DELAY, 0, :].astype(float),
              'rate': fp[_P_RATE, 0, :].astype(float) * 1e12}     # ps/s
-    finally:
-        tb.close()
-    tb.open(os.path.join(path, 'ANTENNA')); d['names'] = list(tb.getcol('NAME')); tb.close()
-    tb.open(os.path.join(path, 'FIELD')); d['fields'] = list(tb.getcol('NAME')); tb.close()
+    d['names'] = list(ms.column(os.path.join(path, 'ANTENNA'), 'NAME'))
+    d['fields'] = list(ms.column(os.path.join(path, 'FIELD'), 'NAME'))
     return d
 
 
@@ -316,14 +299,17 @@ def sbd_plot(caltable, out, minsnr=None, title=None):
     plt = mpl()
     d = _rereference(_fringe_table(caltable))
     names = d['names']
-    ants = sorted(set(d['ant'].tolist())); spws = sorted(set(d['spw'].tolist()))
+    ants = sorted(set(d['ant'].tolist()))
+    spws = sorted(set(d['spw'].tolist()))
     fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(8, 6.5), sharex=True,
                                    gridspec_kw={'height_ratios': [2, 1]})
     for k, a in enumerate(ants):
         color = SPW_COLORS[k % 8]
         ok = (d['ant'] == a) & ~d['flag']
         o = np.argsort(d['spw'][ok])
-        x = d['spw'][ok][o].astype(float); y = d['delay'][ok][o]; snr = d['snr'][ok][o]
+        x = d['spw'][ok][o].astype(float)
+        y = d['delay'][ok][o]
+        snr = d['snr'][ok][o]
         if x.size:
             ax1.plot(*gapped(x, y, 1.5), 'o-', ms=4, lw=1.1, color=color)
             ax1.annotate(names[a], (x[-1], y[-1]), xytext=(5, 0), textcoords='offset points',
@@ -336,7 +322,8 @@ def sbd_plot(caltable, out, minsnr=None, title=None):
             ax2.plot(d['spw'][bad], np.full(bad.sum(), minsnr or 1.0), 'x', ms=6, color=FLAGGED)
     ax1.axhline(0, color='#1a1a1a', lw=0.5, alpha=0.5)
     ax1.set_ylabel('delay relative to refant (ns)')
-    ax2.set_yscale('log'); ax2.set_ylabel('SNR')
+    ax2.set_yscale('log')
+    ax2.set_ylabel('SNR')
     if minsnr:
         ax2.axhline(minsnr, color='#1a1a1a', lw=0.6, ls='--', alpha=0.6)
     ax2.set_xticks(spws, [f'spw {s}' for s in spws])
@@ -361,7 +348,8 @@ def fringe_plot(caltable, out, minsnr=None, title=None, t0=None):
     names = d['names']
     t0 = float(d['time'].min()) if t0 is None else float(t0)
     h = hours(d['time'], t0)
-    ants = sorted(set(d['ant'].tolist())); spws = sorted(set(d['spw'].tolist()))
+    ants = sorted(set(d['ant'].tolist()))
+    spws = sorted(set(d['spw'].tolist()))
     cols = [('phase', 'phase rel. to refant (deg)'), ('delay', 'delay rel. to refant (ns)'),
             ('rate', 'rate rel. to refant (ps/s)'), ('snr', 'SNR')]
     ok_all = ~d['flag']
@@ -457,6 +445,9 @@ def fringe_matrix(caltable, out, scans=None, title=None):
     return out
 
 
+SCIENCE_BAR = '0.45'       # a science scan's bar in 07_flags_by_scan; a calibrator's is style.CALIBRATOR
+
+
 def flags_by_scan(report_path, out, after=None, before=None, scans=None, roles=None, title=None):
     """Flagged fraction per scan from two stages of the flag report: bars for
     ``after`` (default: the last stage with per-scan data), black ticks for
@@ -479,7 +470,9 @@ def flags_by_scan(report_path, out, after=None, before=None, scans=None, roles=N
     x = np.arange(len(scan_ids))
     y = np.array([e_after['scan'][s] for s in scan_ids])
     role = [(roles or {}).get(int(s), 'science') for s in scan_ids]
-    colors = [LOWER if r == 'science' else '#E69F00' for r in role]
+    colors = []
+    for r in role:
+        colors.append(SCIENCE_BAR if r == 'science' else CALIBRATOR)
     fig, ax = plt.subplots(figsize=(0.17 * len(scan_ids) + 2.5, 4.2))
     ax.bar(x, y, color=colors, width=0.8)
     if e_before is not None:
@@ -490,12 +483,14 @@ def flags_by_scan(report_path, out, after=None, before=None, scans=None, roles=N
             if r == 'science' and int(s) in scans:
                 ax.text(xi, min(y[xi] + 0.02, 0.9), scans[int(s)]['field'], rotation=90,
                         ha='center', va='bottom', fontsize=6)
-    ax.set_ylim(0, 1.02); ax.set_xlim(-0.8, len(scan_ids) - 0.2)
+    ax.set_ylim(0, 1.02)
+    ax.set_xlim(-0.8, len(scan_ids) - 0.2)
     ax.set_xticks(x, scan_ids, rotation=90, fontsize=6)
-    ax.set_xlabel('scan'); ax.set_ylabel('flagged fraction')
+    ax.set_xlabel('scan')
+    ax.set_ylabel('flagged fraction')
     from matplotlib.patches import Patch
-    handles = [Patch(color=LOWER, label=f'science scan, after {e_after["stage"]}'),
-               Patch(color='#E69F00', label=f'calibrator scan, after {e_after["stage"]}')]
+    handles = [Patch(color=SCIENCE_BAR, label=f'science scan, after {e_after["stage"]}'),
+               Patch(color=CALIBRATOR, label=f'calibrator scan, after {e_after["stage"]}')]
     handles += ax.get_legend_handles_labels()[0]
     ax.legend(handles=handles, loc='upper left', ncol=3, frameon=False, fontsize=8,
               bbox_to_anchor=(0, 1.12))

@@ -15,8 +15,6 @@ every matching GAIN_CURVE row. This module is the CASA-free part: parsing
 and selection.
 """
 
-from __future__ import annotations
-
 import os
 import re
 

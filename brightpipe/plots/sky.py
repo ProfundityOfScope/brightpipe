@@ -5,26 +5,25 @@ draws, the phase centers in their Fermi ellipses and the likelihood ratio of
 each detection term by term.
 """
 
-import re
 
 import numpy as np
 
-from ..classes import DUAL, SINGLE, CANDIDATE, FOUND
+from ..classes import DUAL, SINGLE, CANDIDATE, NONE, NO_DATA, FOUND
 from .. import schedule
 from .images import place_names
-from .style import mpl
+from .style import mpl, class_fill, INK
 
 # rows: the Galactic x, y and z axes in ICRS
 GALACTIC = np.array([[-0.0548755604, -0.8734370902, -0.4838350155],
                      [0.4941094279, -0.4448296300, 0.7469822445],
                      [-0.8676661490, -0.1980763734, 0.4559837762]])
-MARKERS = {'science': 'o', 'phase_cal': 'D', 'amp_cal': '^'}
-ROLE_LABELS = {'science': 'science target', 'phase_cal': 'phase calibrator',
-               'amp_cal': 'amplitude calibrator'}
-RING = '#D55E00'
-PLANE = '#E69F00'
+MARKERS = {schedule.SCIENCE: 'o', schedule.PHASE_CAL: 'D', schedule.AMP_CAL: '^'}
+ROLE_LABELS = {schedule.SCIENCE: 'science target', schedule.PHASE_CAL: 'phase calibrator',
+               schedule.AMP_CAL: 'amplitude calibrator'}
+PLANE = '0.45'
 MARK_PT = 4.5          # mark radius, points
-RING_PT = 8.0          # ring radius, points
+BARE_PT = 2.8          # the same for a field with no subband imaged
+FLAG_FROM = 0.15       # the flag colors start this far into Blues: an unflagged field is pale blue, never white
 FONT_PT = 7.0
 PAD_DEG = 2.5          # sky kept clear around the outermost fields
 
@@ -147,14 +146,17 @@ def crossing(x, y, axis, value):
 def sky_map(fields, pairs, out, title=None):
     """``fields``: dicts with name, role, ra, dec (ICRS degrees), flagged
     (mean of the subbands), dropped (subbands not imaged) and n_sub. Only
-    science fields and the calibrators in ``pairs`` are drawn. A dotted ring
-    marks a field with some subbands dropped, a solid ring one with all."""
+    science fields and the calibrators in ``pairs`` are drawn. The fill is
+    the flagged fraction; a field with some subbands dropped is half white,
+    one with all dropped is small and white, as a center with no image is on
+    the association plots."""
     plt = mpl()
     from matplotlib.lines import Line2D
+    from matplotlib import cm, colors
     paired = set()
     for names in pairs.values():
         paired |= set(names)
-    shown = [f for f in fields if f['role'] == 'science' or f['name'] in paired]
+    shown = [f for f in fields if f['role'] == schedule.SCIENCE or f['name'] in paired]
     if not shown:
         return None
 
@@ -215,7 +217,7 @@ def sky_map(fields, pairs, out, title=None):
     # everything below is laid out in points, then turned back into sky offsets
     to_pt = 72.0 / fig.dpi
     xy = [list(p * to_pt) for p in ax.transData.transform(np.column_stack([px, py]))]
-    radii = [RING_PT + 1 if f['dropped'] else MARK_PT + 2 for f in shown]
+    radii = [MARK_PT + 2] * len(shown)
     moved = spread(xy, radii)
     back = ax.transData.inverted()
     pos = back.transform(np.array(xy) / to_pt)
@@ -226,29 +228,35 @@ def sky_map(fields, pairs, out, title=None):
             if field in index and name in index:
                 a, b = pos[index[field]], pos[index[name]]
                 ax.plot([a[0], b[0]], [a[1], b[1]], color='0.55', lw=0.6, zorder=3)
-    for role, marker in MARKERS.items():
-        rows = [i for i, f in enumerate(shown) if f['role'] == role]
-        if rows:
-            marks = ax.scatter(pos[rows, 0], pos[rows, 1], c=[shown[i]['flagged'] for i in rows], cmap='Blues',
-                               vmin=0, vmax=1, marker=marker, s=(2 * MARK_PT) ** 2 * (1.25 if role != 'science' else 1),
-                               edgecolors='#1a1a1a', linewidths=0.7, zorder=5)
+    blues = plt.get_cmap('Blues')(np.linspace(FLAG_FROM, 1, 256))
+    shades = cm.ScalarMappable(norm=colors.Normalize(0, 1), cmap=colors.ListedColormap(blues))
     for i, f in enumerate(shown):
-        if f['dropped']:
-            ax.scatter(pos[i, 0], pos[i, 1], s=(2 * RING_PT) ** 2, facecolors='none', edgecolors=RING,
-                       linewidths=1.5, linestyles='-' if f['dropped'] == f['n_sub'] else ':', zorder=6)
+        size = 2 * MARK_PT
+        if f['role'] != schedule.SCIENCE:
+            size *= 1.12
+        style = {'marker': MARKERS[f['role']], 'ms': size, 'mec': INK, 'mew': 0.7, 'mfc': shades.to_rgba(f['flagged'])}
+        if f['dropped'] == f['n_sub']:
+            style['ms'] = 2 * BARE_PT
+            style['mfc'] = 'white'
+        elif f['dropped']:
+            style['fillstyle'] = 'left'
+            style['markerfacecoloralt'] = 'white'
+        ax.plot(pos[i, 0], pos[i, 1], ls='', zorder=5, **style)
 
     # every field is named; the dropped ones choose their spot first
     corners = ax.transData.transform([[x1, y0], [x0, y1]]) * to_pt
     frame = (corners[0][0] + 2, corners[0][1] + 2, corners[1][0] - 2, corners[1][1] - 2)
     taken = [(p[0] - r, p[1] - r, p[0] + r, p[1] + r) for p, r in zip(xy, radii)]
-    order = sorted(range(len(shown)), key=lambda i: (-shown[i]['dropped'], shown[i]['role'] == 'science'))
+    order = sorted(range(len(shown)), key=lambda i: (-shown[i]['dropped'], shown[i]['role'] == schedule.SCIENCE))
     for i in order:
         f = shown[i]
         spot = place_label(xy[i][0], xy[i][1], radii[i] + 1.5, f['name'], taken, frame)
         if spot is None:
             continue
         sx, sy, away = spot
-        color = RING if f['dropped'] else '#1a1a1a' if f['role'] == 'science' else '0.4'
+        color = '0.4'
+        if f['role'] == schedule.SCIENCE:
+            color = INK
         tx, ty = back.transform([sx / to_pt, sy / to_pt])
         ax.text(tx, ty, f['name'], fontsize=FONT_PT, color=color, ha='left', va='bottom', zorder=7)
         if away:
@@ -258,15 +266,18 @@ def sky_map(fields, pairs, out, title=None):
             end = back.transform([ex / to_pt, ey / to_pt])
             ax.plot([pos[i, 0], end[0]], [pos[i, 1], end[1]], color='0.6', lw=0.4, zorder=4)
 
-    fig.colorbar(marks, cax=cax, label='flagged fraction, mean of the subbands')
+    fig.colorbar(shades, cax=cax, label='flagged fraction, mean of the subbands')
     handles = []
     for role, marker in MARKERS.items():
         if any(f['role'] == role for f in shown):
-            handles.append(Line2D([], [], marker=marker, ls='', mfc='#6baed6', mec='#1a1a1a', ms=7,
+            handles.append(Line2D([], [], marker=marker, ls='', mfc='#6baed6', mec=INK, ms=7,
                                   label=ROLE_LABELS[role]))
-    for style, label in ((':', 'some subbands not imaged'), ('-', 'no subband imaged')):
-        handles.append(ax.scatter([], [], s=(2 * RING_PT) ** 2 * 0.6, facecolors='none', edgecolors=RING,
-                                  linewidths=1.5, linestyles=style, label=label))
+    if any(0 < f['dropped'] < f['n_sub'] for f in shown):
+        handles.append(Line2D([], [], marker='o', ls='', mfc='#6baed6', mec=INK, ms=7, fillstyle='left',
+                              markerfacecoloralt='white', label='half: some subbands not imaged'))
+    if any(f['dropped'] == f['n_sub'] for f in shown):
+        handles.append(Line2D([], [], marker='o', ls='', mfc='white', mec=INK, ms=2 * BARE_PT,
+                              label='small, white: no subband imaged'))
     handles.append(Line2D([], [], color='0.55', lw=0.8, label='target to its calibrator'))
     handles.append(Line2D([], [], color=PLANE, lw=1.4, label='Galactic plane, dashed at b = ±5°'))
     fig.legend(handles=handles, loc='lower center', ncol=4, frameon=False, fontsize=8,
@@ -281,51 +292,55 @@ def sky_map(fields, pairs, out, title=None):
     return out
 
 
-INSIDE = '#0072B2'
-OUTSIDE = '#E69F00'
+INSIDE = '#0072B2'     # inside its Fermi 95% ellipse
+OUTSIDE = '#E69F00'    # outside it
+FADED = '0.72'         # under a likelihood-ratio cutoff
 MISSED = '#C0392B'
 AIM = '0.55'
-INK = '#1a1a1a'
-
-
-def center_style(center):
-    """Marker of a scheduled phase center: round and blue inside its ellipse,
-    square and orange outside; full when imaged, half when the data gave no
-    image, hollow when its file is not in the data"""
-    color = INSIDE if center['inside'] else OUTSIDE
-    style = dict(marker='o' if center['inside'] else 's', ms=8, mec=color, mew=1.6, mfc=color)
-    if not center['on_disk']:
-        style['mfc'] = 'white'
-    elif center['class'] == 'no data':
-        style['fillstyle'] = 'left'
-        style['markerfacecoloralt'] = 'white'
-    return style
-
-
-# rings around a found center, per class: (diameter in points, line style)
-RINGS = {DUAL: [(15, '-'), (21, '-')], SINGLE: [(16, '-')], CANDIDATE: [(16, '--')]}
-RING_PUSH = {DUAL: 7, SINGLE: 4, CANDIDATE: 4}     # points a name moves out to clear the rings
-BESIDE_PUSH = 5                                    # and to clear the diamond
+FOUND_PT = 8.0         # marker of a found source
+CROWD_PT = 6.0         # the same on a panel with more than NAMED_MOST of them
+QUIET_PT = 4.5         # marker of a phase center with nothing found
+NAMED_MOST = 20        # a panel of sources with more than this many drops their names and shrinks the markers
+BESIDE_PUSH = 5        # points a name moves out to clear the diamond
+NEAR_REACH = 1.3       # another center this far out of an association panel's own reach is left off it
 TOUCH = 0.04           # centers closer than this fraction of a panel's width are drawn on each other
 LINE_IN = 0.14         # height of one title line, inches
 
 
-def class_rings(ax, x, y, kind):
-    """The rings of a found class around a point: two for a dual-band
-    detection, one for a single-band detection, one dashed for a candidate"""
-    drawn = []
-    for size, style in RINGS[kind]:
-        drawn.append(ax.scatter(x, y, s=size ** 2, facecolors='none', edgecolors=INK, linewidths=1.3,
-                                linestyles=[style], zorder=6))
-    return tuple(drawn)
+def center_style(center, kind=None, faded=False, size=FOUND_PT):
+    """Marker of a phase center, or of a source found at one (``kind`` its
+    class when that is not the center's own). The color says where it lies:
+    blue inside its Fermi ellipse, orange outside (and square, so the two
+    differ in print too), gray under a cutoff (``faded``). A found source is
+    large and carries its class in the fill: full for a Dual-Band Detection,
+    half for a Single-Band Detection, white for a Single-Band Candidate. A
+    center with nothing found is small: full when imaged, white when the
+    data gave no image or its file is not in the data."""
+    if kind is None:
+        kind = center['class']
+    color = INSIDE if center['inside'] else OUTSIDE
+    if faded:
+        color = FADED
+    style = dict(marker='o' if center['inside'] else 's', ms=size, mec=color, mew=1.4, mfc=color)
+    fill = class_fill(kind, color)
+    if fill:
+        style.update(fill)
+    else:
+        style['ms'] = QUIET_PT
+        if not center['on_disk'] or kind == NO_DATA:
+            style['mfc'] = 'white'
+    return style
 
 
-def pointing_number(name):
-    """'P211' from the field name 'P211P00'; '' for a field not named that way"""
-    m = re.match(r'(P\d+)P\d+$', name)
-    if m:
-        return m.group(1)
-    return ''
+def class_handle(kind, size=FOUND_PT):
+    """A legend marker for a class (or for 'none' and 'no data'), in ink:
+    the fill and the size alone carry it"""
+    from matplotlib.lines import Line2D
+    style = center_style({'inside': True, 'on_disk': True, 'class': kind}, size=size)
+    style['mec'] = INK
+    if style['mfc'] != 'white':
+        style['mfc'] = INK
+    return Line2D([], [], ls='', **style)
 
 
 def panel_names(panel):
@@ -337,7 +352,7 @@ def panel_names(panel):
     for pointing in panel['pointings']:
         numbers = []
         for center in panel['centers']:
-            number = pointing_number(center['name'])
+            number = schedule.pointing_number(center['name'])
             if center['pointing'] == pointing[0] and number and number not in numbers:
                 numbers.append(number)
         if numbers:
@@ -347,12 +362,12 @@ def panel_names(panel):
     line = f"pointing{'s' if len(parts) > 1 else ''} {', '.join(parts)}"
     shared = set()
     for center in panel['centers']:
-        shared.add(pointing_number(center['name']))
+        shared.add(schedule.pointing_number(center['name']))
     labels = {}
     for center in panel['centers']:
         name = center['name']
         if len(shared) == 1 and '' not in shared:
-            labels[name] = name[len(pointing_number(name)) + 1:]
+            labels[name] = name[len(schedule.pointing_number(name)) + 1:]
         else:
             labels[name] = name
     return line, labels
@@ -365,27 +380,33 @@ def grid_columns(count, least):
     return min(count, max(least, square))
 
 
-def fermi_panel(ax, panel, circle_arcmin, labels, sigma_per_95=None):
+def fermi_ellipses(ax, conf95, sigma_per_95=None):
+    """The Fermi 95% ellipse of a panel in arcmin, tinted and outlined, and
+    the 1 sigma ellipse dot-dashed when ``sigma_per_95`` is given. Returns
+    the semi-major axis in arcmin."""
+    from matplotlib.patches import Ellipse
+    major, minor, pa = conf95[0] * 60, conf95[1] * 60, conf95[2]
+    ax.add_patch(Ellipse((0, 0), width=2 * major, height=2 * minor, angle=90 - pa, fc=INSIDE, alpha=0.08, ec='none'))
+    ax.add_patch(Ellipse((0, 0), width=2 * major, height=2 * minor, angle=90 - pa, fill=False, ec=INK, lw=1.3))
+    if sigma_per_95:
+        ax.add_patch(Ellipse((0, 0), width=2 * major / sigma_per_95, height=2 * minor / sigma_per_95,
+                             angle=90 - pa, fill=False, ec=INK, lw=0.9, ls='-.'))
+    return major
+
+
+def fermi_panel(ax, panel, circle_arcmin, labels, sigma_per_95=None, faded=()):
     """One Fermi source on ``ax``, in arcmin from its position: the 95%
     ellipse, the circle of each pointing, the selected sources left without
-    a center, and every scheduled center, ringed by class where something was
-    found. ``labels`` = {field: the name to write beside it}. Given
+    a center, and every scheduled center, marked by ``center_style`` (those
+    named in ``faded`` in gray). ``labels`` = {field: the name to write beside it}. Given
     ``sigma_per_95``, the 1 sigma ellipse is drawn dot-dashed, to tell it
     from the dashed circle of a pointing. Returns (names,
     marks, pushes) for ``place_names``, called once the figure is final."""
-    from matplotlib.patches import Ellipse, Circle
+    from matplotlib.patches import Circle
     ax.grid(False)
     reach = 0.5
     if panel['conf95'] is not None:
-        major, minor, pa = panel['conf95'][0] * 60, panel['conf95'][1] * 60, panel['conf95'][2]
-        ax.add_patch(Ellipse((0, 0), width=2 * major, height=2 * minor, angle=90 - pa, fc=INSIDE,
-                             alpha=0.08, ec='none'))
-        ax.add_patch(Ellipse((0, 0), width=2 * major, height=2 * minor, angle=90 - pa, fill=False,
-                             ec=INK, lw=1.3))
-        if sigma_per_95:
-            ax.add_patch(Ellipse((0, 0), width=2 * major / sigma_per_95, height=2 * minor / sigma_per_95,
-                                 angle=90 - pa, fill=False, ec=INK, lw=0.9, ls='-.'))
-        reach = max(reach, major)
+        reach = max(reach, fermi_ellipses(ax, panel['conf95'], sigma_per_95))
     for name, ra, dec in panel['pointings']:
         east, north = project(ra, dec, panel['ra'], panel['dec'])
         east, north = float(east) * 60, float(north) * 60
@@ -405,18 +426,18 @@ def fermi_panel(ax, panel, circle_arcmin, labels, sigma_per_95=None):
     for center in panel['centers']:
         east, north = project(center['ra'], center['dec'], panel['ra'], panel['dec'])
         east, north = float(east) * 60, float(north) * 60
-        ax.plot(east, north, ls='', zorder=5, **center_style(center))
+        order = 5
+        if center['class'] in FOUND:      # a found source is never hidden under a center with nothing
+            order = 6
+        ax.plot(east, north, ls='', zorder=order, **center_style(center, faded=center['name'] in faded))
         push = 0
         if center['name'] in beside:
-            ax.plot(east, north, ls='', marker='D', ms=13, mec=MISSED, mfc='none', mew=1.6, zorder=6)
+            ax.plot(east, north, ls='', marker='D', ms=13, mec=MISSED, mfc='none', mew=1.6, zorder=7)
             push = BESIDE_PUSH
-        if center['class'] in FOUND:
-            class_rings(ax, east, north, center['class'])
-            push = RING_PUSH[center['class']]
         names.append((labels[center['name']], east, north))
         marks.append((east, north))
         pushes.append(push)
-    # a center drawn on a ringed one is named as far out as that one
+    # a center drawn on one with a diamond is named as far out as that one
     near = TOUCH * 2 * reach
     for i in range(len(names)):
         for j in range(len(names)):
@@ -433,7 +454,7 @@ def fermi_panel(ax, panel, circle_arcmin, labels, sigma_per_95=None):
 def fermi_sheet(panels, out, circle_arcmin, with_selected=False, title=None):
     """One panel per Fermi source: its 95% ellipse, the circle around each
     pointing that its phase centers were taken from, and every scheduled center,
-    ringed by class where something was found. ``panels`` come from
+    its class in the marker where something was found. ``panels`` come from
     ``association.selection_panels``."""
     if not panels:
         return None
@@ -482,17 +503,16 @@ def fermi_sheet(panels, out, circle_arcmin, with_selected=False, title=None):
                               label=f"selected source with no phase center ({count['far']})"))
         handles.append(Line2D([], [], ls='', marker='D', ms=11, mec=MISSED, mfc='none', mew=1.6,
                               label=f"this center took the place of a selected source beside it ({count['beside']})"))
-    handles.append(Line2D([], [], ls='', marker='o', ms=8, mec='0.3', mfc='0.3', label='full: imaged'))
-    handles.append(Line2D([], [], ls='', marker='o', ms=8, mec='0.3', mfc='0.3', mew=1.6, fillstyle='left',
-                          markerfacecoloralt='white', label='half: in the data, no image'))
-    handles.append(Line2D([], [], ls='', marker='o', ms=8, mec='0.3', mfc='white', mew=1.6,
-                          label='hollow: in a correlator file that is not in the data'))
     texts = []
     for handle in handles:
         texts.append(handle.get_label())
     for kind in FOUND:
-        handles.append(class_rings(axes[0, 0], [], [], kind))
+        handles.append(class_handle(kind))
         texts.append(f'{kind} ({count[kind]})')
+    handles.append(class_handle(NONE))
+    texts.append('small, full: imaged, nothing found')
+    handles.append(class_handle(NO_DATA))
+    texts.append('small, white: no image (too few antennas, or its file is not in the data)')
     fig.legend(handles, texts, loc='lower center', ncol=2, frameon=False, fontsize=9, labelspacing=0.9)
     fig.suptitle((title or 'Scheduled phase centers and their Fermi ellipses')
                  + '\narcmin from the Fermi position, east to the left;'
@@ -507,39 +527,37 @@ def fermi_sheet(panels, out, circle_arcmin, with_selected=False, title=None):
     return out
 
 
+BACKGROUND_NOTE = ('Background: counts of compact sources fitted between 0.18 and 5 Jy at 8 GHz '
+                   '(Schinzel et al. 2017) and extrapolated to these fluxes.')
+FLUX_NOTE = ('The flux of a source is taken at 7.6 GHz, primary beam taken out: its upper-band flux, or its lower-band '
+             'flux scaled with a spectral index of -0.5 and no higher than the upper-band limit.')
 RATIO_LINES = (0.1, 1.0, 10.0, 100.0)      # likelihood ratios drawn as diagonals in the terms panel
-
-
-CROWD_PT = 6.0         # marker size where the sources are too many for rings and names
-
-
-def crowd_style(center, kind):
-    """Marker of a found source where rings and names would crowd: the color
-    and shape of its center, a little smaller, and the class in the fill:
-    full for a dual-band detection, half for a single-band detection, white
-    for a single-band candidate"""
-    color = INSIDE if center['inside'] else OUTSIDE
-    style = dict(marker='o' if center['inside'] else 's', ms=CROWD_PT, mec=color, mew=1.3, mfc=color)
-    if kind == SINGLE:
-        style['fillstyle'] = 'left'
-        style['markerfacecoloralt'] = 'white'
-    elif kind == CANDIDATE:
-        style['mfc'] = 'white'
-    return style
+TERM_FLOOR = 1e-6          # the terms panel never reaches below this position term
+CUTOFF_ROOM = 10.0         # given a cutoff, the panel ends this factor under the lowest position term that passes
+LABEL_CLEAR = 3.0          # a ratio line this close to the cutoff, as a factor, is drawn without its label
 
 
 def terms_panel(ax, items, cutoff=None, label_pt=7.5, tick_pt=6.5, crowded=False):
     """Every scored source on the two terms of its ratio, where equal ratios
     are diagonals. ``items`` = [(row of ``association.associate``, its center
     of ``association.selection_panels``)]. Given ``cutoff``, its diagonal is
-    drawn heavy, and the sources under it are small, gray and not named.
-    ``crowded`` drops the rings and the names: the class goes into the fill
-    of a smaller marker (``crowd_style``). Returns (names, marks, pushes)
-    for ``place_names``."""
+    drawn heavy, and the sources under it are gray and not named; the panel
+    then ends CUTOFF_ROOM under the lowest position term that passes, and a
+    source further down is a small gray caret on the bottom edge. Markers
+    are ``center_style``'s. ``crowded`` (more than NAMED_MOST sources to
+    name) drops the names and shrinks the markers. Returns (names, marks,
+    pushes) for ``place_names``, and the number of sources off the bottom."""
     chance = [item[0]['expected_chance'] for item in items]
-    term = [max(item[0]['position_term'], 1e-6) for item in items]
+    term = [max(item[0]['position_term'], TERM_FLOOR) for item in items]
     x_lo, x_hi = min(chance) / 2.5, max(chance) * 2.5
     y_lo, y_hi = min(term) / 2.5, 1.6
+    if cutoff:
+        passing = []
+        for row, center in items:
+            if row['lr'] >= cutoff:
+                passing.append(max(row['position_term'], TERM_FLOOR))
+        if passing:
+            y_lo = max(y_lo, min(passing) / CUTOFF_ROOM)
     ax.set_xscale('log')
     ax.set_yscale('log')
     ax.set_xlim(x_lo, x_hi)
@@ -549,7 +567,8 @@ def terms_panel(ax, items, cutoff=None, label_pt=7.5, tick_pt=6.5, crowded=False
             continue
         ax.plot([x_lo, x_hi], [ratio * x_lo, ratio * x_hi], color='0.6', lw=0.8, zorder=1)
         x_end = min(x_hi, y_hi / ratio) / 1.15
-        if x_end > x_lo and ratio * x_end > y_lo:
+        beside = bool(cutoff) and 1 / LABEL_CLEAR < ratio / cutoff < LABEL_CLEAR     # its label would sit on the cutoff's
+        if x_end > x_lo and ratio * x_end > y_lo and not beside:
             ax.annotate(f'LR = {ratio:g}', (x_end, ratio * x_end), xytext=(-2, -3), textcoords='offset points',
                         ha='right', va='top', fontsize=6.5, color='0.4')
     if cutoff:
@@ -559,23 +578,26 @@ def terms_panel(ax, items, cutoff=None, label_pt=7.5, tick_pt=6.5, crowded=False
             ax.annotate(f'cutoff: LR = {cutoff:g}', (x_end, cutoff * x_end), xytext=(-2, -5), textcoords='offset points',
                         ha='right', va='top', fontsize=7.5, fontweight='bold', color=INK)
     names, marks, pushes = [], [], []
+    below = 0
+    size = CROWD_PT if crowded else FOUND_PT
     for row, center in items:
-        x, y = row['expected_chance'], max(row['position_term'], 1e-6)
+        x, y = row['expected_chance'], max(row['position_term'], TERM_FLOOR)
+        if y < y_lo:                  # off the bottom: a caret on the edge
+            below += 1
+            ax.plot(x, y_lo * 1.25, ls='', marker='v', ms=4, mec=FADED, mfc=FADED, zorder=3)
+            marks.append((x, y_lo * 1.25))
+            continue
         marks.append((x, y))
-        if cutoff and row['lr'] < cutoff:
-            ax.plot(x, y, ls='', marker='o', ms=4, mfc='0.72', mec='0.72', zorder=3)
+        under = bool(cutoff) and row['lr'] < cutoff
+        ax.plot(x, y, ls='', zorder=3 if under else 5, **center_style(center, row['class'], faded=under, size=size))
+        if under or crowded:
             continue
-        if crowded:
-            ax.plot(x, y, ls='', zorder=5, **crowd_style(center, row['class']))
-            continue
-        ax.plot(x, y, ls='', zorder=5, **center_style(center))
-        class_rings(ax, x, y, row['class'])
         names.append((row['field'], x, y))
-        pushes.append(RING_PUSH[row['class']])
+        pushes.append(0)
     ax.set_xlabel('chance sources expected in the 95% ellipse', fontsize=label_pt)
     ax.set_ylabel('position term exp(-n^2/2)', fontsize=label_pt)
     ax.tick_params(labelsize=tick_pt)
-    return names, marks, pushes
+    return names, marks, pushes, below
 
 
 def association_sheet(rows, panels, out, sigma_per_95, title=None):
@@ -599,11 +621,10 @@ def association_sheet(rows, panels, out, sigma_per_95, title=None):
         return None
     shown.sort(key=lambda item: -item[0]['lr'])
     plt = mpl()
-    from matplotlib.patches import Ellipse
     from matplotlib.lines import Line2D
     ncol = grid_columns(len(shown) + 1, 4)
     nrow = int(np.ceil((len(shown) + 1) / ncol))
-    sky_in, text_in, top_in, bottom_in = 3.3, 1.05, 0.75, 1.45
+    sky_in, text_in, top_in, bottom_in = 3.3, 1.05, 0.75, 1.75
     width = 3.6 * ncol
     height = (sky_in + text_in) * nrow + top_in + bottom_in
     fig, axes = plt.subplots(2 * nrow, ncol, figsize=(width, height), squeeze=False,
@@ -617,35 +638,34 @@ def association_sheet(rows, panels, out, sigma_per_95, title=None):
         notes = axes[2 * (k // ncol) + 1, k % ncol]
         ax.set_axis_on()
         ax.grid(False)
-        major, minor, pa = panel['conf95'][0] * 60, panel['conf95'][1] * 60, panel['conf95'][2]
-        ax.add_patch(Ellipse((0, 0), width=2 * major, height=2 * minor, angle=90 - pa, fc=INSIDE, alpha=0.08,
-                             ec='none'))
-        ax.add_patch(Ellipse((0, 0), width=2 * major, height=2 * minor, angle=90 - pa, fill=False, ec=INK, lw=1.3))
-        ax.add_patch(Ellipse((0, 0), width=2 * major / sigma_per_95, height=2 * minor / sigma_per_95,
-                             angle=90 - pa, fill=False, ec=INK, lw=0.9, ls='-.'))
+        major = fermi_ellipses(ax, panel['conf95'], sigma_per_95)
         east, north = project(center['ra'], center['dec'], panel['ra'], panel['dec'])
         east, north = float(east) * 60, float(north) * 60
         apart = float(np.hypot(east, north))
         ax.plot([0, east], [0, north], color=AIM, lw=0.8, zorder=2)
         ax.plot(0, 0, '+', color=INK, ms=9, mew=1.2, zorder=3)
+        # the panel holds the ellipse and its own source; another center is drawn
+        # where it falls within NEAR_REACH of that, the panel growing to hold it whole
+        own = max(major, apart + 0.8)
+        reach = own
         for other in panel['centers']:
             if other['name'] == center['name']:
                 continue
             x, y = project(other['ra'], other['dec'], panel['ra'], panel['dec'])
-            ax.plot(float(x) * 60, float(y) * 60, ls='', marker='o', ms=4, mfc='0.72', mec='0.72', zorder=3)
-        ax.plot(east, north, ls='', zorder=5, **center_style(center))
-        class_rings(ax, east, north, row['class'])
-        reach = 1.12 * max(major, apart + 0.8)
+            x, y = float(x) * 60, float(y) * 60
+            if max(abs(x), abs(y)) > NEAR_REACH * own:
+                continue
+            reach = max(reach, abs(x), abs(y))
+            ax.plot(x, y, ls='', zorder=3, **center_style(other))
+        ax.plot(east, north, ls='', zorder=5, **center_style(center, row['class']))
+        reach *= 1.12
         ax.set_xlim(reach, -reach)        # east to the left
         ax.set_ylim(-reach, reach)
         ax.set_aspect('equal')
         ax.tick_params(labelsize=6.5)
-        name = row['field']
-        if row.get('source', 1) > 1:          # the second source of its field
-            name += f" ({row['source']})"
-        ax.set_title(f"{name}: {row['class']}", fontsize=8.5, fontweight='bold')
+        ax.set_title(f"{row['field']}: {row['class']}", fontsize=8.5, fontweight='bold')
         lines = [row['fermi'],
-                 f"peak {row['peak_mjy']:.2f} mJy, {row['sep_arcmin']:.2f} arcmin from the Fermi position",
+                 f"{row['flux_mjy']:.2f} mJy ({row['flux_from']}), {row['sep_arcmin']:.2f} arcmin from the Fermi position",
                  f"n = {row['n']:.2f} position errors: position term {row['position_term']:.3g}",
                  f"{row['density_deg2']:.1f} brighter per sq. deg: {row['expected_chance']:.3g} in the ellipse by chance"]
         notes.text(0.0, 0.98, '\n'.join(lines), transform=notes.transAxes, va='top', fontsize=7.5, linespacing=1.45)
@@ -662,7 +682,7 @@ def association_sheet(rows, panels, out, sigma_per_95, title=None):
     items = []
     for row, panel, center in shown:
         items.append((row, center))
-    names, marks, pushes = terms_panel(ax, items)
+    names, marks, pushes, below = terms_panel(ax, items, crowded=len(items) > NAMED_MOST)
     ax.set_title('The two terms of every ratio', fontsize=8.5, fontweight='bold')
     notes.text(0.0, 0.6, 'LR = position term / chance sources.\nUp is closer to the Fermi position,\n'
                'left is a brighter and so rarer source.', transform=notes.transAxes, va='top', fontsize=7.5,
@@ -672,21 +692,24 @@ def association_sheet(rows, panels, out, sigma_per_95, title=None):
         Line2D([], [], color=INK, lw=1.3, label='Fermi 95% ellipse: chance sources are counted in it'),
         Line2D([], [], color=INK, lw=0.9, ls='-.', label='1 sigma ellipse: the position error that n is measured in'),
         Line2D([], [], ls='', marker='+', ms=9, mew=1.2, color=INK, label='Fermi position'),
-        Line2D([], [], ls='', marker='o', ms=8, mec=INSIDE, mfc=INSIDE, label='field inside its 95% ellipse'),
-        Line2D([], [], ls='', marker='s', ms=8, mec=OUTSIDE, mfc=OUTSIDE, label='field outside its 95% ellipse'),
-        Line2D([], [], ls='', marker='o', ms=4, mec='0.72', mfc='0.72', label='other phase centers of the Fermi source'),
+        Line2D([], [], color=AIM, lw=0.8, label="to the panel's own source"),
+        Line2D([], [], ls='', marker='o', ms=8, mec=INSIDE, mfc=INSIDE, label='blue: inside its 95% ellipse'),
+        Line2D([], [], ls='', marker='s', ms=8, mec=OUTSIDE, mfc=OUTSIDE, label='orange: outside its 95% ellipse'),
     ]
     texts = []
     for handle in handles:
         texts.append(handle.get_label())
     for kind in FOUND:
-        handles.append(class_rings(axes[0, 0], [], [], kind))
+        handles.append(class_handle(kind))
         texts.append(kind)
+    handles.append(class_handle(NONE))
+    texts.append('small, full: imaged, nothing found')
+    handles.append(class_handle(NO_DATA))
+    texts.append('small, white: no image')
     fig.legend(handles, texts, loc='lower center', ncol=3, frameon=False, fontsize=8.5, labelspacing=0.9,
-               bbox_to_anchor=(0.5, 0.28 / height))
-    fig.text(0.5, 0.12 / height, 'Background: counts of compact sources fitted between 0.18 and 5 Jy at 8 GHz '
-             '(Schinzel et al. 2017) and extrapolated to these fluxes. Panels in arcmin from the Fermi position, '
-             'east to the left.', ha='center', va='bottom', fontsize=7.5, color='0.35')
+               bbox_to_anchor=(0.5, 0.42 / height))
+    fig.text(0.5, 0.08 / height, BACKGROUND_NOTE + ' Panels in arcmin from the Fermi position, east to the left.\n' + FLUX_NOTE,
+             ha='center', va='bottom', fontsize=7.5, color='0.35', linespacing=1.4)
     fig.suptitle(title or 'The likelihood ratio of each detection, term by term', fontsize=11,
                  y=1 - 0.2 / height)
     fig.canvas.draw()                 # the panels take their final shape before the names are placed

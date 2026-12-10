@@ -20,7 +20,7 @@ import numpy as np
 import casatools as ctools
 import casatasks as ctasks
 
-from .. import flags, layout, ms, plots
+from .. import flags, layout, ms, onlineflags, plots
 from ..context import CalTable
 from . import flagging
 
@@ -60,7 +60,7 @@ def run(ctx):
 def flag_suggestions(ctx):
     """Write the suggestions file; returns the number of lines"""
     lines = combine(tsys_windows(ctx.path(TSYS_FILE))) + combine(accor_windows(ctx.path(ACCOR_FILE)))
-    header = [f'# Windows where an antenna looks bad in the a priori tables of {ctx.session_id}.',
+    header = [f'# Windows where an antenna looks bad in the a priori tables of {ctx.session_name}.',
               f'# Tsys above {TSYS_OUTLIER:g}x the array median of its spw, or |accor| outside '
               f'{ACCOR_RANGE[0]}-{ACCOR_RANGE[1]}, for at least {MIN_WINDOW_S:.0f} s.',
               '# Each line is a flagdata list-mode command; copy the ones you agree with into',
@@ -77,21 +77,28 @@ def _solutions(table, column):
         d = {'time': tb.getcol('TIME'), 'ant': tb.getcol('ANTENNA1'),
              'spw': tb.getcol('SPECTRAL_WINDOW_ID'), 'interval': tb.getcol('INTERVAL'),
              'value': tb.getcol(column)[0, 0], 'flag': tb.getcol('FLAG')[0, 0]}
-    with ms.open_table(os.path.join(table, 'ANTENNA')) as tb:
-        d['names'] = list(tb.getcol('NAME'))
+    d['names'] = list(ms.column(os.path.join(table, 'ANTENNA'), 'NAME'))
     return d
 
 
-def merge_windows(times, gap):
-    """Sorted times -> [(start, end)] split where consecutive times are more
-    than ``gap`` apart"""
-    windows = []
-    for t in sorted(times):
-        if windows and t - windows[-1][1] <= gap:
-            windows[-1][1] = t
-        else:
-            windows.append([t, t])
-    return windows
+def bad_stretches(d, values, mine, bad):
+    """The stretches of time where ``bad`` holds among the solutions ``mine``
+    of one antenna and spw, MIN_WINDOW_S long or more: (start, end, median of
+    ``values`` inside). Bad solutions up to three spacings apart are one
+    stretch, and a stretch reaches half a spacing past its ends."""
+    spacing = MIN_WINDOW_S
+    if mine.sum() > 1:
+        spacing = float(np.median(np.diff(np.sort(d['time'][mine]))))
+    points = []
+    for t in d['time'][bad]:
+        points.append((float(t), float(t)))
+    found = []
+    for start, end in onlineflags.merge_windows(points, 3 * spacing):
+        if end - start + spacing < MIN_WINDOW_S:
+            continue
+        inside = bad & (d['time'] >= start) & (d['time'] <= end)
+        found.append((start - spacing / 2, end + spacing / 2, float(np.median(values[inside]))))
+    return found
 
 
 def combine(windows):
@@ -128,15 +135,8 @@ def tsys_windows(table):
         for ant in sorted(set(d['ant'].tolist())):
             mine = in_spw & (d['ant'] == ant)
             bad = mine & (d['value'] > TSYS_OUTLIER * median)
-            if not bad.any():
-                continue
-            spacing = float(np.median(np.diff(np.sort(d['time'][mine])))) if mine.sum() > 1 else MIN_WINDOW_S
-            for start, end in merge_windows(d['time'][bad], 3 * spacing):
-                if end - start + spacing < MIN_WINDOW_S:
-                    continue
-                inside = bad & (d['time'] >= start) & (d['time'] <= end)
-                level = float(np.median(d['value'][inside]))
-                lines.append((str(d['names'][ant]), int(spw), start - spacing / 2, end + spacing / 2,
+            for start, end, level in bad_stretches(d, d['value'], mine, bad):
+                lines.append((str(d['names'][ant]), int(spw), start, end,
                               f'Tsys {level:.0f} K, {level / median:.0f}x the array median'))
     return lines
 
@@ -149,16 +149,8 @@ def accor_windows(table):
         for ant in sorted(set(d['ant'].tolist())):
             mine = (d['spw'] == spw) & (d['ant'] == ant) & ~d['flag']
             bad = mine & ((amp < ACCOR_RANGE[0]) | (amp > ACCOR_RANGE[1]))
-            if not bad.any():
-                continue
-            spacing = float(np.median(np.diff(np.sort(d['time'][mine])))) if mine.sum() > 1 else MIN_WINDOW_S
-            for start, end in merge_windows(d['time'][bad], 3 * spacing):
-                if end - start + spacing < MIN_WINDOW_S:
-                    continue
-                inside = bad & (d['time'] >= start) & (d['time'] <= end)
-                level = float(np.median(amp[inside]))
-                lines.append((str(d['names'][ant]), int(spw), start - spacing / 2, end + spacing / 2,
-                              f'accor {level:.2f}'))
+            for start, end, level in bad_stretches(d, amp, mine, bad):
+                lines.append((str(d['names'][ant]), int(spw), start, end, f'accor {level:.2f}'))
     return lines
 
 
