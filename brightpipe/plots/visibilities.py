@@ -3,39 +3,33 @@ time, amplitude against uv distance, the field-by-antenna flag matrix, and
 the weights against time."""
 
 import os
-import re
 import numpy as np
 
-from .. import ms
-from .style import mpl, hours, gapped, ut_label, ant_color, LOWER, UPPER, FLAGGED
+from .. import layout, ms, schedule
+from .style import mpl, hours, gapped, ut_label, ant_color, UPPER, FLAGGED, SUBBAND_COLORS, CALIBRATOR
 
 
 def _split_vis(path):
     """A split MS as per-row arrays: time, antennas, spw, scan, uv distance
     in wavelengths, and the vector average over unflagged channels (NaN if
     none). First polarization only."""
-    import casatools
-    tb = casatools.table()
-    tb.open(path)
-    try:
+    with ms.open_table(path) as tb:
         d = {'time': tb.getcol('TIME'), 'a1': tb.getcol('ANTENNA1'), 'a2': tb.getcol('ANTENNA2'),
              'scan': tb.getcol('SCAN_NUMBER')}
         dd = tb.getcol('DATA_DESC_ID')
         uvw = tb.getcol('UVW')
         data = tb.getcol('DATA')[0]
         flag = tb.getcol('FLAG')[0]
-    finally:
-        tb.close()
-    tb.open(os.path.join(path, 'ANTENNA')); d['names'] = list(tb.getcol('NAME')); tb.close()
-    tb.open(os.path.join(path, 'DATA_DESCRIPTION')); dd_spw = tb.getcol('SPECTRAL_WINDOW_ID'); tb.close()
-    tb.open(os.path.join(path, 'SPECTRAL_WINDOW')); freq = tb.getcol('CHAN_FREQ').mean(axis=0); tb.close()
+    d['names'] = list(ms.column(os.path.join(path, 'ANTENNA'), 'NAME'))
+    dd_spw = ms.column(os.path.join(path, 'DATA_DESCRIPTION'), 'SPECTRAL_WINDOW_ID')
+    freq = ms.column(os.path.join(path, 'SPECTRAL_WINDOW'), 'CHAN_FREQ').mean(axis=0)
     d['spw'] = dd_spw[dd]
     count = (~flag).sum(axis=0)
     total = np.where(flag, 0, data).sum(axis=0)
     vis = np.full(count.shape, np.nan + 0j)
     vis[count > 0] = total[count > 0] / count[count > 0]
     d['vis'] = vis
-    d['uvdist'] = np.hypot(uvw[0], uvw[1]) * freq[d['spw']] / 2.99792458e8
+    d['uvdist'] = np.hypot(uvw[0], uvw[1]) * freq[d['spw']] / ms.LIGHT_M_S
     return d
 
 
@@ -149,7 +143,6 @@ def amp_vs_uvdist(splits, out, title=None):
     fig, axes = plt.subplots(nrow, ncol, figsize=(3.6 * ncol, 3.0 * nrow + 1.0), squeeze=False)
     for ax in axes.flat[n:]:
         ax.axis('off')
-    colors = {'lower': LOWER, 'upper': UPPER}
     seen = []
     for ax, field in zip(axes.flat, by_field):
         longest = {}       # baseline -> its point farthest out, over the subbands
@@ -167,7 +160,7 @@ def amp_vs_uvdist(splits, out, title=None):
                         ys.append(np.abs(d['vis'][m].mean()))
                 if not xs:
                     continue
-                ax.plot(xs, ys, 'o', ms=3, color=colors.get(sb, '#444444'))
+                ax.plot(xs, ys, 'o', ms=3, color=SUBBAND_COLORS[sb])
                 k = int(np.argmax(xs))
                 name = f'{names[a]}-{names[b]}'
                 if name not in longest or xs[k] > longest[name][0]:
@@ -180,7 +173,7 @@ def amp_vs_uvdist(splits, out, title=None):
         ax.set_ylim(bottom=0)
     handles = []
     for sb in seen:
-        handles.append(plt.Line2D([], [], marker='o', ls='', color=colors.get(sb, '#444444'), label=sb))
+        handles.append(plt.Line2D([], [], marker='o', ls='', color=SUBBAND_COLORS[sb], label=sb))
     fig.legend(handles=handles, ncol=len(handles), loc='lower center', fontsize=8, frameon=False)
     fig.suptitle(title or 'Amplitude calibrators: vector-averaged amplitude per baseline and scan', y=0.995)
     fig.tight_layout(rect=(0, 0.6 / (3.0 * nrow + 1.0), 1, 0.97))
@@ -198,8 +191,7 @@ def pointing_rows(sources):
     field has its own. Science rows first."""
     groups = {}
     for field in sorted(sources):
-        m = re.match(r'(P\d+)P\d+$', field)
-        key = m.group(1) if m else field
+        key = schedule.pointing_number(field) or field
         groups.setdefault(key, []).append(field)
     rows = []
     for key, fields in groups.items():
@@ -259,7 +251,7 @@ def field_antenna_matrix(sources, out, title=None):
     axes[0, 0].set_yticks(range(len(rows)), [r[0] for r in rows], fontsize=7)
     for label, row in zip(axes[0, 0].get_yticklabels(), rows):
         if row[2]:
-            label.set_color('#E69F00')
+            label.set_color(CALIBRATOR)
     fig.suptitle(title or 'Flagged fraction per pointing and antenna after calibration', y=0.995)
     fig.tight_layout(rect=(0, 0, 1, 0.98))
     fig.savefig(out, dpi=150)
@@ -267,24 +259,22 @@ def field_antenna_matrix(sources, out, title=None):
     return out
 
 
-def weights_vs_time(vis, out, subbands=None, title=None, t0=None):
+def weights_vs_time(vis, out, title=None, t0=None):
     """Median weight of each antenna's unflagged cross-correlations per scan,
     against time, a panel per subband. After applycal with calwt these carry
     Tsys and the gain curve."""
     plt = mpl()
-    import casatools
-    subbands = subbands or {'lower': '0~3', 'upper': '4~7'}
-    tb = casatools.table()
-    tb.open(os.path.join(vis, 'ANTENNA')); names = list(tb.getcol('NAME')); tb.close()
-    tb.open(os.path.join(vis, 'DATA_DESCRIPTION')); dd_spw = tb.getcol('SPECTRAL_WINDOW_ID'); tb.close()
-    tb.open(vis)
-    try:
-        t = tb.getcol('TIME'); a1 = tb.getcol('ANTENNA1'); a2 = tb.getcol('ANTENNA2')
-        dd = tb.getcol('DATA_DESC_ID'); scan = tb.getcol('SCAN_NUMBER')
+    subbands = layout.SUBBANDS
+    names = list(ms.column(os.path.join(vis, 'ANTENNA'), 'NAME'))
+    dd_spw = ms.column(os.path.join(vis, 'DATA_DESCRIPTION'), 'SPECTRAL_WINDOW_ID')
+    with ms.open_table(vis) as tb:
+        t = tb.getcol('TIME')
+        a1 = tb.getcol('ANTENNA1')
+        a2 = tb.getcol('ANTENNA2')
+        dd = tb.getcol('DATA_DESC_ID')
+        scan = tb.getcol('SCAN_NUMBER')
         weight = tb.getcol('WEIGHT')[0]
         flagged = tb.getcol('FLAG').all(axis=(0, 1))
-    finally:
-        tb.close()
     spw = dd_spw[dd]
     t0 = float(t.min()) if t0 is None else float(t0)
     usable = (a1 != a2) & ~flagged

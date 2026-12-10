@@ -33,12 +33,12 @@ BB435O/
   input/     idifits files and the schedule key, never touched after staging
   ms/        obs.ms and its flag versions
   cal/       calibration tables
-  reports/   flag report, flag suggestions, schedule and calibrator-search reports
+  reports/   flag report, flag suggestions, schedule, calibrator search, per-split measurements
   plots/     <nn>_<plot>.png, numbered by the step that makes each
   logs/      one CASA log per run
   splits/    <field>_<subband>.ms
   images/    a png for every split, FITS cutouts for the cleaned ones
-  catalog/   field, source and calibrator tables
+  catalog/   field, source and calibrator tables (ECSV: units and column descriptions in each header)
 ```
 
 Everything except `input/` can be regenerated. Paths in `state.json` are
@@ -58,26 +58,31 @@ the first run; `brightpipe/config.py` documents its keys.
 | `globalfringefit` | fringe fit on every calibrator scan, per subband, applied with linear interpolation in time |
 | `bandpass` | bandpass on the amplitude calibrators, edge flags, ACSCL |
 | `applysplit` | applycal, light rflag, one split per field and subband |
-| `imaging` | dirty images, peak statistic, boxed clean above 5 sigma, each band's detection looked for in the other band |
-| `catalog` | PyBDSF on detections, one row per source with its class from the two bands, summary plots |
+| `imaging` | dirty images, peak statistic, one source per field looked for in both bands, boxed clean above 5 sigma |
+| `catalog` | PyBDSF on detections, one row per field with its class from the two bands, summary plots |
 | `association` | likelihood ratio of each detection against its Fermi source; every phase center against its ellipse |
 
 The association uses the 4FGL-DR3 positions and ellipses packaged in
 `brightpipe/data/`; `fermi_catalog` in `config.json` names another release.
 It also accounts for every scheduled phase center against the Fermi ellipse
-it was selected for (`catalog/selection.csv`, `plots/12_fermi.png`) and draws
+it was selected for (`catalog/selection.ecsv`, `plots/12_fermi.png`) and draws
 the likelihood ratio of each detection term by term
 (`plots/12_associations.png`).
 
-Once several sessions have run, `shortlist` joins them: one table of the
-sources whose likelihood ratio reaches a cutoff, and a PDF with a page per
-Fermi source. Run it in the folder that holds the session folders; it
+Once several sessions have run, `shortlist` joins them: a FITS table of the
+sources whose likelihood ratio reaches a cutoff, one of every scored source,
+and a PDF with a page per Fermi source. Run it in the folder that holds the session folders; it
 writes there. The cutoff has to be given:
 
 ```
 cd /data
 <casa>/bin/python3 -m brightpipe.shortlist --lr <cutoff>
 ```
+
+## License
+
+BSD 3-Clause, see `LICENSE`. The files in `brightpipe/data/` keep the terms
+of their sources.
 
 ## Development note
 

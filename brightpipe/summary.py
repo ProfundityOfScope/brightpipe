@@ -5,13 +5,13 @@ half-finished run has one too.
 """
 
 import os
-import csv
 import json
 import glob
 import statistics
 
-from . import layout
+from . import layout, provenance, tables
 from .classes import FOUND
+from .config import ALL_STEPS
 
 def write(ctx):
     sections = [header, inputs, flagging, calibration, splits, images, catalog, association, footer]
@@ -37,8 +37,8 @@ def _median(values):
 
 
 def header(ctx):
-    name = ctx.session_code or ctx.session_id or os.path.basename(ctx.workdir)
-    steps = ctx.config.steps
+    name = ctx.session_name
+    steps = ALL_STEPS
     done = [s for s in steps if ctx.is_complete(s)]
     lines = [f'# {name}', '']
     obs = ctx.observation or {}
@@ -48,7 +48,11 @@ def header(ctx):
     lines.append(f'Steps complete: {len(done)} of {len(steps)}'
                  + (f' (up to {done[-1]})' if done else '') + '.')
     if ctx.field_subset:
-        lines.append(f'**Field subset run**: {", ".join(ctx.field_subset)}; splits, images and catalog cover only these.')
+        lines.append(f'**Field subset run**: only {", ".join(ctx.field_subset)} went through the last run; '
+                     f'the steps that did them stay open until a run without --fields.')
+    warning = ctx.config_warning()
+    if warning:
+        lines.append(f'**{warning}.**')
     return lines
 
 
@@ -60,6 +64,17 @@ def inputs(ctx):
         src = f"SRC{nm['src']}" if nm else r['file']
         lines.append(f"- {r['file']}: {src}, {len(r.get('antennas', {}))} antennas, "
                      f"{len(r.get('sources', []))} sources")
+    if ctx.inputs:
+        total = 0
+        digests = []
+        for entry in ctx.inputs:
+            total += entry['bytes']
+            if entry['sha256']:
+                digests.append(f"{entry['name']} sha256 {entry['sha256'][:12]}")
+        line = f'- {layout.INPUT}/ as recorded: {len(ctx.inputs)} files, {total / 1e9:.2f} GB'
+        if digests:
+            line += '; ' + ', '.join(digests)
+        lines.append(line)
     sched = _json(ctx, layout.SCHEDULE)
     if sched:
         roles = {}
@@ -79,9 +94,12 @@ def inputs(ctx):
     if ctx.online_flags:
         o = ctx.online_flags
         lines.append(f"- online flags: {o['rows']} FLAG_CMD rows -> {o['commands']} flagdata commands")
-    if ctx.config.manual_flags:
+    manual = ctx.config.manual_flags
+    if 'manual_flags' in ctx.pending_config():
+        manual = ctx.applied['manual_flags']      # what the flagging step ran with, not what config.json says now
+    if manual:
         lines.append('- manual flags:')
-        for cmd in ctx.config.manual_flags:
+        for cmd in manual:
             lines.append(f'  - `{cmd}`')
     else:
         lines.append('- manual flags: none')
@@ -145,7 +163,7 @@ def splits(ctx):
     if not sci:
         return ['## Splits', 'not yet']
     lines = ['## Splits']
-    for sb in ctx.config.subbands:
+    for sb in layout.SUBBANDS:
         rows = [e for f, s, e in sci if s == sb and e.get('flagged') is not None]
         if not rows:
             continue
@@ -196,30 +214,26 @@ def images(ctx):
 
 
 def catalog(ctx):
-    path = ctx.path(layout.CATALOG, 'catalog_fields.csv')
+    path = ctx.path(layout.CATALOG, 'catalog_fields.ecsv')
     if not os.path.exists(path):
         return ['## Catalog', 'not yet']
     classes = {}
     detections = []
-    with open(path, newline='', encoding='utf-8') as f:
-        for row in csv.DictReader(f):
-            classes[row['class']] = classes.get(row['class'], 0) + 1
-            if row['class'] in FOUND:
-                detections.append(row)
-    lines = ['## Catalog', '- rows by class (a field with two sources has two): '
+    for row in tables.read(path):
+        classes[row['class']] = classes.get(row['class'], 0) + 1
+        if row['class'] in FOUND:
+            detections.append(row)
+    lines = ['## Catalog', '- fields by class: '
              + ', '.join(f'{n} {c}' for c, n in sorted(classes.items()))]
     for row in detections:
-        name = row['field']
-        if row.get('source') not in (None, '', '1'):
-            name += f" ({row['source']})"
-        lines.append(f"  - {name} ({row['class']}): lower {row['lower_peak_snr'] or '-'} sigma, "
-                     f"upper {row['upper_peak_snr'] or '-'} sigma, offset {row['offset_mas'] or '-'} mas, "
+        lines.append(f"  - {row['field']} ({row['class']}): lower {row['lower_snr'] or row['lower_detect_snr'] or '-'} sigma, "
+                     f"upper {row['upper_snr'] or row['upper_detect_snr'] or '-'} sigma, offset {row['offset_mas'] or '-'} mas, "
                      f"alpha {row['alpha'] or '-'}")
     ceiling = ctx.noise_ceiling
     if ceiling:
         lines.append(f"- noise ceiling in use {ceiling['in_use']} sigma; this session measures {ceiling['snr']} "
                      f"({ceiling['field']} {ceiling['subband']}, deepest negative of {ceiling['images']} images "
-                     f"of fields without a dual-band detection)")
+                     f"of fields with nothing found)")
     return lines
 
 
@@ -230,13 +244,25 @@ def association(ctx):
     return ['## Association',
             f"- {done['scored']} detections and candidates scored against {done['fermi']} "
             f"(sha256 {done['sha256']}): {done['inside95']} inside the 95% ellipse of their Fermi source",
-            f'- ratios in {layout.CATALOG}/associations.csv, the phase centers in {layout.CATALOG}/selection.csv']
+            f'- ratios in {layout.CATALOG}/associations.ecsv, the phase centers in {layout.CATALOG}/selection.ecsv']
 
 
 def footer(ctx):
     lines = ['## Run']
+    under = {}          # software line: the complete steps that ran under it
     for name, seconds in (ctx.durations or {}).items():
-        lines.append(f'- {name}: {seconds / 60:.1f} min')
+        line = f'- {name}: {seconds / 60:.1f} min'
+        record = (ctx.ran or {}).get(name)
+        if record and ctx.is_complete(name):
+            line += f", finished {record['finished']}"
+        if ctx.is_complete(name):
+            text = provenance.describe(record) if record else 'software not recorded'
+            if text not in under:
+                under[text] = []
+            under[text].append(name)
+        lines.append(line)
+    for text, names in under.items():
+        lines.append(f"- {text}: {', '.join(names)}")
     plots = sorted(os.path.basename(p) for p in glob.glob(ctx.path(layout.PLOTS, '*.png')))
     if plots:
         lines.append(f"- plots in {layout.PLOTS}/: {', '.join(plots)}")

@@ -9,8 +9,6 @@ CASA; it only uses astropy.
 Standalone use:  python -m brightpipe.idi file1.idifits [file2.idifits ...]
 """
 
-from __future__ import annotations
-
 import os
 import re
 import sys

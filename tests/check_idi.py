@@ -16,7 +16,6 @@ from astropy.io import fits
 from astropy.time import Time
 from brightpipe import idi
 from brightpipe.context import PipelineContext
-from brightpipe.config import Config
 from brightpipe.steps import prepwork
 
 
@@ -123,7 +122,7 @@ with tempfile.TemporaryDirectory() as tmp:
         prepwork.run(ctx)
     out = buf.getvalue()
     check(not os.path.exists(f0) and os.path.exists(ctx.path('input', os.path.basename(f0))), 'idifits staged')
-    check(ctx.session_code == 'BB435C' and ctx.phase_centers == [0, 1], f'session/phase centers recorded: {ctx.session_code} {ctx.phase_centers}')
+    check(ctx.session_code == 'BB435C' and 'phase centers SRC0, SRC1' in out, f'session code recorded and the phase centers named: {ctx.session_code}')
     check('warning' not in out, 'no dirname warning when the code matches (case-insensitive)')
     check(os.path.exists(ctx.path('reports/idi_tables.json')), 'idi_tables.json written')
     check(os.path.exists(ctx.path('input/bb435c_mpc.key')) and os.path.exists(ctx.path('reports/schedule.json')), 'key staged and schedule.json written')
@@ -158,8 +157,6 @@ with tempfile.TemporaryDirectory() as tmp:
     with contextlib.redirect_stdout(io.StringIO()):
         prepwork.run(ctxL)
     print('PASS tsys_missing_ok lets prepwork proceed for a never-observed antenna')
-    c = Config(); c.validate()
-    print('PASS default config validates (no antab_fixed gate any more)')
 
     # --- mixed sessions in one dir is an error
     run2 = os.path.join(tmp, 'BB435DE'); os.makedirs(run2)

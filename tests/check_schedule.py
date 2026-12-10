@@ -1,4 +1,4 @@
-import os, sys, types, tempfile, re, io, contextlib
+import os, sys, types, tempfile, re, io, contextlib, math
 from collections import Counter
 import numpy as np
 sys.path.insert(0, sys.argv[1])
@@ -57,8 +57,14 @@ check(fs['P196p02']['pointing'] == '1609-385', 'S: center -> pointing')
 
 # --- geometry helpers
 check(abs(schedule.hms_to_deg('17:30:21.3370') - 262.5889) < 1e-3 and abs(schedule.dms_to_deg('-29:10:12.845') + 29.17023) < 1e-4, 'hms/dms conversion')
-check(abs(schedule.pb_gain(0.0, 4.4e9) - 1.0) < 1e-9 and 0.35 < schedule.pb_gain(3.5, 7.8e9) < 0.5 and 0.7 < schedule.pb_gain(3.5, 4.4e9) < 0.85,
-      'pb_gain: 1 on axis, ~0.44 at 3.5\' and 7.8 GHz, ~0.77 at 4.4 GHz')
+check(abs(schedule.pb_gain(0.0, 4.4e9) - 1.0) < 1e-9 and abs(schedule.pb_gain(3.5, 7.8e9) - 0.300) < 0.005
+      and abs(schedule.pb_gain(3.5, 4.4e9) - 0.701) < 0.005,
+      'pb_gain: the Airy pattern of a 25 m dish, 1 on axis, 0.30 at 3.5\' and 7.8 GHz, 0.70 at 4.4 GHz')
+half = math.degrees(schedule.PB_HALF_POWER_X * 299792458.0 / (math.pi * schedule.PB_DIAMETER_M * 7.632e9)) * 60.0
+check(abs(schedule.pb_gain(half, 7.632e9) - 0.5) < 1e-4 and abs(2 * half - 5.56) < 0.01
+      and abs(schedule.pb_error(half, 7.632e9) - schedule.PB_ERROR_AT_HALF) < 1e-9
+      and abs(schedule.pb_error(half / 2, 7.632e9) - schedule.PB_ERROR_AT_HALF / 2) < 1e-9 and schedule.pb_error(0.0, 7.632e9) == 0.0,
+      'the beam is 5.56\' wide at half power at 7.63 GHz, and its error is 12% there and linear in the offset')
 
 # --- duplicates: synthetic pointing with two centers 0.02" apart
 with tempfile.TemporaryDirectory() as tmp:

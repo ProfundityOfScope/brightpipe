@@ -17,10 +17,33 @@ SPLITS = 'splits'     # one MS per (field, subband); deletable once imaged
 IMAGES = 'images'     # FITS, PNG and source lists per (field, subband)
 CATALOG = 'catalog'   # the session's tables
 
+# The two subbands and the spws of each: every split, image and catalog
+# column is named after them.
+SUBBANDS = {'lower': '0~3', 'upper': '4~7'}
+
 RAW_MS = os.path.join(MS, 'obs_raw.ms')
 SESSION_MS = os.path.join(MS, 'obs.ms')
 SCHEDULE = os.path.join(REPORTS, 'schedule.json')
+SPLITS = os.path.join(REPORTS, 'splits.json')        # what applysplit and imaging measured, split by split
 FLAG_REPORT = os.path.join(REPORTS, 'flagreport.json')
+
+
+BANNER_BYTES = 50000      # the log CASA opens at import holds only its banner, well under this
+
+
+def send_casa_log(path):
+    """Point the CASA log at ``path`` and remove the one CASA opened in the
+    current folder when it was imported, which holds only its banner.
+    False without CASA."""
+    try:
+        from casatasks import casalog
+    except ImportError:          # the CASA-free checks
+        return False
+    opened = casalog.logfile()
+    casalog.setlogfile(path)
+    if opened and os.path.exists(opened) and os.path.getsize(opened) < BANNER_BYTES:
+        os.remove(opened)
+    return True
 
 
 def plot(name, step):

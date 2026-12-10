@@ -9,23 +9,23 @@ half an integration so every sample whose timestamp falls inside is caught,
 merged, and packed into a few dozen flagdata list-mode commands that run in
 a single pass. Autocorrelations are included (``antenna='X&&*'``) because
 accor uses them. Rows whose REASON matches a key of the configured
-``online_flag_spw`` mapping (LO-lock messages such as ``Syn 1 out of lock``)
+``importdata.ONLINE_FLAG_SPW`` mapping (LO-lock messages such as ``Syn 1 out of lock``)
 get an ``spw=`` selection; everything else applies to all spws, as written.
 
-Only flagdata touches the FLAG column. The one table-tool write is
+Only flagdata touches the FLAG column. The one table-tool write here is
 ``FLAG_CMD.APPLIED``, bookkeeping so flagcmd/listobs show the rows as used.
 
 The pure-python pieces (``merge_windows``, ``windows_by_antenna``,
 ``flag_commands``, ``spw_for_reason``) need no CASA and are unit-tested.
 """
 
-from __future__ import annotations
-
 import os
 import re
 import time
 
 import numpy as np
+
+from . import ms
 
 RANGES_PER_COMMAND = 40     # keep each flagdata command's selection modest
 ALL_SPW = ''                # flagdata selection meaning "every spw"
@@ -92,24 +92,14 @@ def flag_commands(by_key, fmt_time, per_command=RANGES_PER_COMMAND):
 def read_flag_cmd(vis):
     """Antenna names, MS time span, integration time, and the FLAG_CMD rows
     as (antenna_name, time, interval, reason)."""
-    import casatools as ct
-    tb = ct.table()
-    tb.open(os.path.join(vis, 'ANTENNA'))
-    try:
-        names = list(tb.getcol('NAME'))
-    finally:
-        tb.close()
-    tb.open(vis)
-    try:
+    names = list(ms.column(os.path.join(vis, 'ANTENNA'), 'NAME'))
+    with ms.open_table(vis) as tb:
         t = tb.getcol('TIME')
         dt = float(np.median(tb.getcol('INTERVAL')[:200000]))
-    finally:
-        tb.close()
     tmin, tmax = float(t.min()), float(t.max())
 
     rows = []
-    tb.open(os.path.join(vis, 'FLAG_CMD'))
-    try:
+    with ms.open_table(os.path.join(vis, 'FLAG_CMD')) as tb:
         if tb.nrows():
             cmd = tb.getcol('COMMAND')
             tt = tb.getcol('TIME')
@@ -120,8 +110,6 @@ def read_flag_cmd(vis):
                 if not m:
                     continue
                 rows.append((names[int(m.group(1))], float(t0), float(i0), str(r)))
-    finally:
-        tb.close()
     return names, tmin, tmax, dt, rows
 
 
@@ -137,15 +125,10 @@ def _fmt_time_factory():
 
 def mark_applied(vis):
     """Set FLAG_CMD.APPLIED = True on every row (bookkeeping only)."""
-    import casatools as ct
-    tb = ct.table()
-    tb.open(os.path.join(vis, 'FLAG_CMD'), nomodify=False)
-    try:
+    with ms.open_table(os.path.join(vis, 'FLAG_CMD'), nomodify=False) as tb:
         n = tb.nrows()
         if n:
             tb.putcol('APPLIED', np.ones(n, dtype=bool))
-    finally:
-        tb.close()
 
 
 def apply(vis, listfile, spw_map=None, log=print):

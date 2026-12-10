@@ -10,8 +10,6 @@ import casatasks as ctasks
 
 from . import layout
 
-FLAG_REPORT = layout.FLAG_REPORT
-
 def flag_versions(vis):
     """Names of the flag versions saved for an MS"""
     listing = ctasks.flagmanager(vis=vis, mode='list') or {}
@@ -71,14 +69,14 @@ def _write_flag_history(path, history):
 def drop_flag_stages(ctx, stages):
     """Remove earlier report entries for ``stages`` (a step about to rerun
     calls this so the history stays one entry per stage)."""
-    path = ctx.path(FLAG_REPORT)
+    path = ctx.path(layout.FLAG_REPORT)
     history = [e for e in _read_flag_report(path) if e.get('stage') not in set(stages)]
     _write_flag_history(path, history)
 
 def write_flag_report(ctx, stage, vis=None):
     """Append a tagged flag snapshot of ``vis`` (default: the session MS) to
     the report history, replacing an earlier entry of the same stage."""
-    path = ctx.path(FLAG_REPORT)
+    path = ctx.path(layout.FLAG_REPORT)
     summary = flag_summary(vis or ctx.ms)
     if not summary:
         raise RuntimeError(f'flagdata summary of {os.path.basename(vis or ctx.ms)} returned nothing')

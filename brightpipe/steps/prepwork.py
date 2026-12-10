@@ -81,11 +81,11 @@ def run(ctx):
 
     if codes:
         ctx.session_code = codes[0]
-        ctx.phase_centers = sorted({p['src'] for p in parsed})
+        phase_centers = sorted({p['src'] for p in parsed})
         if codes[0].lower() not in ctx.session_id.lower():
             print(f'[prepwork] warning: session code {codes[0]} does not appear in the '
                   f'directory name {ctx.session_id!r}')
-        print(f'[prepwork] session {codes[0]}, phase centers SRC{", SRC".join(map(str, ctx.phase_centers))}')
+        print(f'[prepwork] session {codes[0]}, phase centers SRC{", SRC".join(map(str, phase_centers))}')
     else:
         print('[prepwork] file names do not follow the VLBA_<session>_..._SRC<n>_ pattern')
 
