@@ -9,8 +9,9 @@ meant to be reading `summary.md` and the plots, perhaps adding a flag line to
 
 ## Install and run
 
-Needs monolithic CASA 6.7 and its Python 3.12. PyBDSF is optional; the
-catalog step fits detections with it when present.
+Needs monolithic CASA 6.7 and its Python 3.12. PyBDSF is optional; when
+present the catalog step lists the components of each cleaned image with it.
+No reported flux comes from PyBDSF.
 
 ```
 <casa>/bin/python3 -m pip install -e .
@@ -37,8 +38,9 @@ BB435O/
   plots/     <nn>_<plot>.png, numbered by the step that makes each
   logs/      one CASA log per run
   splits/    <field>_<subband>.ms
-  images/    a png for every split, FITS cutouts for the cleaned ones
-  catalog/   field, source and calibrator tables (ECSV: units and column descriptions in each header)
+  images/    a png for every split, FITS cutouts for the cleaned ones and for the joint image of a detection
+  catalog/   catalog_fields (a row per field), catalog (a row per split), calibrators, associations,
+             selection (ECSV: units and column descriptions in each header) and imaging_summary.txt
 ```
 
 Everything except `input/` can be regenerated. Paths in `state.json` are
@@ -58,9 +60,32 @@ the first run; `brightpipe/config.py` documents its keys.
 | `globalfringefit` | fringe fit on every calibrator scan, per subband, applied with linear interpolation in time |
 | `bandpass` | bandpass on the amplitude calibrators, edge flags, ACSCL |
 | `applysplit` | applycal, light rflag, one split per field and subband |
-| `imaging` | dirty images, peak statistic, one source per field looked for in both bands, boxed clean above 5 sigma |
-| `catalog` | PyBDSF on detections, one row per field with its class from the two bands, summary plots |
+| `imaging` | dirty image of each band and of both together; one source per field, at the peak of the joint image; `uvmodelfit` for the flux of each band that counts; boxed clean |
+| `catalog` | one row per field with its class, fluxes and spectral index, from imaging's records; summary plots |
 | `association` | likelihood ratio of each detection against its Fermi source; every phase center against its ellipse |
+
+A session imaged by an earlier version stops in the catalog step with a
+message that says to rerun with `-f imaging`.
+
+## Where each number comes from
+
+The columns of `catalog/catalog_fields.ecsv`, the function that fills each,
+and the CASA task behind it. `<band>` is `lower` or `upper`.
+
+| column | function | CASA task |
+|---|---|---|
+| `ra`, `dec`, `offset_mas` | `imaging.joint_image`, `imaging.find_source` | `tclean` (niter=0) on both splits together, `imstat` for the brightest pixel |
+| `joint_snr`, `joint_rms` | `imaging.joint_image` | the same image, `imstat` |
+| `<band>_rms`, `<band>_peak`, `<band>_detect_snr` | `imaging.dirty_image`, `imaging.read_band` | `tclean` (niter=0) on the band's split, `imstat`; the pixel of the source read from that image |
+| `class`, `home`, `found_in` | `catalog.classify`, `imaging.counted` | none: thresholds on the numbers above |
+| `<band>_flux`, `<band>_fit_east_mas`, `<band>_fit_north_mas` | `imaging.fit_band`, `uvfit.fit_point` | `uvmodelfit` (point source, flux and position free), read back from its component list |
+| `<band>_flux_err` | `catalog.band_flux`, `catalog.beam_corrected` | none: the dirty-image rms and the primary-beam error |
+| `<band>_snr` | `imaging.clean_source`, `catalog.band_snr` | `tclean` (boxed clean), `imstat` on the residual |
+| `<band>_pb` | `primarybeam.pb_gain` | none: Airy pattern of a 25 m dish |
+| `alpha`, `alpha_err` | `catalog.spectral_index` | none: from the two fluxes |
+
+The thresholds are named constants at the top of `brightpipe/steps/imaging.py`
+and `brightpipe/steps/catalog.py`, each with a comment on where it came from.
 
 The association uses the 4FGL-DR3 positions and ellipses packaged in
 `brightpipe/data/`; `fermi_catalog` in `config.json` names another release.
