@@ -24,7 +24,7 @@ SUBBANDS = {'lower': '0~3', 'upper': '4~7'}
 RAW_MS = os.path.join(MS, 'obs_raw.ms')
 SESSION_MS = os.path.join(MS, 'obs.ms')
 SCHEDULE = os.path.join(REPORTS, 'schedule.json')
-SPLITS = os.path.join(REPORTS, 'splits.json')        # what applysplit and imaging measured, split by split
+SPLIT_REPORT = os.path.join(REPORTS, 'splits.json')  # what applysplit and imaging measured, split by split
 FLAG_REPORT = os.path.join(REPORTS, 'flagreport.json')
 
 

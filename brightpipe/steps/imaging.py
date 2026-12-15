@@ -8,24 +8,27 @@ ever unmasked.
 A science field is taken as a whole and has one source at most, in this
 order (find_source):
 
-1. a dirty image of each subband over the search box: its brightest pixel
-   and its rms;
-2. the subband with the higher peak over rms is the field's home band. At
-   DETECT_SNR its brightest pixel is the field's source;
-3. the match ellipse is drawn around that pixel, and the other subband's
-   dirty image is looked at inside it. At MATCH_SNR that subband counts;
-4. each subband is cleaned once: at the pixel it has of the source when it
-   counts, else at its own brightest pixel when that reaches CLEAN_SNR.
+1. a dirty image of each subband over the search box, both on one grid (the
+   finer of their two cells): its brightest pixel and its rms;
+2. a dirty image of the two subbands together on that grid (joint_image).
+   At DETECT_SNR its brightest pixel is the field's source, and each subband
+   is read at that pixel of its own dirty image: at BAND_SNR it counts;
+3. with the joint image under DETECT_SNR, a subband whose own brightest
+   pixel reaches DETECT_SNR is the source, at that pixel: a source seen in
+   one band only is not lost;
+4. each subband is cleaned once: at the source's pixel when it counts, else
+   at its own brightest pixel when that reaches CLEAN_SNR.
 
-The other subband is read from its dirty image, and a second peak elsewhere
-in the box is not a second source: the PSF has sidelobes of about 0.9 of
-its peak outside the ellipse, so one source puts the brightest pixels of
-the two subbands on different sidelobes, tens of mas apart, and a clean at
-the far one takes the source out of the ellipse with it.
+The position comes from the joint image because the beam of one band has
+sidelobes of about 0.9 of its peak tens of mas away, and noise or a phase
+error puts a band's brightest pixel on one of them. The two bands have
+their sidelobes at different places, so in the joint image they do not add
+and the true position stands out. A second peak elsewhere in a band's box
+is not a second source.
 
 The source goes into ``ctx.detections`` and the catalog step classes it. A
-field without a detection gets the same look around its brightest noise
-peak: the measured chance rate of step 3.
+field without a detection gets the same record around the brightest pixel
+of its joint image: what the bands read at a noise peak.
 """
 
 REQUIRES = ('applysplit',)   # steps that must be complete first
@@ -49,29 +52,25 @@ MIN_ANTENNAS = 4                # fewer is one closure triangle: no closure ampl
 MIN_ANTENNA_DATA = 0.25         # an antenna counts with this fraction of its data unflagged (one scan of two)
 CLEAN_SNR = 5.0                 # clean and measure at or above this dirty peak / rms
 DETECT_SNR = 6.0                # the one detection threshold: the brightest pixel of either band's search box
-MATCH_MAJORS = 3.0              # the match ellipse around a detection: this many beam major axes along
-MATCH_MINORS = 3.0              # the beam and this many minor axes across it (a peak can sit a comb tooth along)
-MATCH_SNR = DETECT_SNR          # what the other band needs inside the ellipse: the same 6 sigma (Seth, 2026-12-09)
-# FOR THE PAPER, the detection rule (Seth's choice of wording, 2026-12-09):
-#   "A source is detected when the brightest pixel of either band reaches 6 sigma. If the
-#   other band also reaches 6 sigma at that position, to within three beam widths, it is a
-#   dual-band detection; otherwise it is a single-band detection."
-# "That position, to within three beam widths" means the match ellipse: semi-axes of three
-# times the major and minor FWHM of the larger of the two beams, centered on the detection.
-# A sentence the paper can put beside it: the beam of these snapshots has sidelobes of about 0.9
-# of its peak tens of mas away, so the two bands rarely put their brightest pixel on the same one;
-# the other band is therefore read anywhere inside the ellipse, on its dirty image, and a field
-# has one source. Measured on 23 PSFs of BB435O (2026-12-09): the highest sidelobe outside the
-# ellipse is 0.65 to 0.96 of the peak (median 0.91), sidelobes above 0.8 reach 250 mas, and inside
-# the ellipse around any sidelobe of 0.9 or more the other band keeps at least 0.75 of its peak.
-# Until 2026-12-09 the other band's own brightest pixel was cleaned first and counted as a second
-# source when it lay outside the ellipse: that split one source in two (P243P01 in BB435B).
-# The chance rate of the second look is measured, not argued: the same look is taken in every
-# field without a detection, around its brightest noise peak, and catalog_fields.ecsv carries the
-# result (match_snr of the rows of class none). On BB435O, 31 such fields reach 3.77 sigma at
-# most. The ellipse there is 650 to 17000 times smaller than the search box (median 8000) and
-# holds 25 to 230 beams (median 58), so 6 sigma inside it is far stricter than 6 sigma in the
-# box; 5 was tried first and would have added one field on BB435O (P244P01, 5.2 sigma).
+BAND_SNR = DETECT_SNR           # what a band needs at the source's pixel to count: the same 6 sigma (Seth, 2026-12-11)
+OWN_PEAK_FRACTION = 0.8         # a counted band reading under this fraction of its own brightest pixel at the joint
+                                # position has its peak on a sidelobe: its flux is a lower limit, no index (Seth, 2026-12-11)
+JOINT = 'joint'                 # the name the joint image of a field takes where a split's takes its subband
+# FOR THE PAPER, the detection rule (draft wording, 2026-12-11):
+#   "Sources were identified as peaks above 6 sigma in an image made from both bands jointly.
+#   A band in which the source reaches 6 sigma at the position of that peak counts as detected:
+#   both bands make a dual-band detection, one a single-band detection. A band whose own image
+#   reaches 6 sigma while the joint image does not is a single-band detection at its own peak."
+# Why the joint image (measured on copies of BB435A and BB435O, 2026-12-11): the highest sidelobe
+# within 100 mas is 0.30 of the peak in the joint beam against 0.41 and 0.47 in the bands on A
+# (median of 61 fields), and 0.67 against 0.85 and 0.93 on O (37 fields). With A cut down to
+# the coverage O's detections had (one scan, five antennas), the joint peak stayed on the known
+# position in 19 of 19 sources, and the brightest pixel of the upper band alone in 6 of 20.
+# The chance rate: on 92 fields with nothing found the joint image reaches 5.85 sigma at most,
+# and the weaker band read at that pixel 3.87 sigma at most.
+# Until 2026-12-11 the source was the brightest pixel of the stronger band and the other band
+# was looked for inside an ellipse of three beam widths around it. That kept a band's sidelobe
+# as the position in three fields of A (P189P00, P169P01, P179P01), with a wrong spectral index.
 THRESHOLD_SIGMA = 1.5           # clean threshold in rms (absolute, not tclean's nsigma); the box is tiny, so deep is safe
 SIDELOBE_RADIUS_MAS = 100.0     # where the largest PSF sidelobe is looked for
 # what image_split measures, cleared when a split is skipped
@@ -329,44 +328,9 @@ def beam_offsets(east, north, beam):
     return np.abs(along) / major, np.abs(across) / minor
 
 
-def in_ellipse(east, north, beam):
-    """Inside the match ellipse of ``beam`` centered on zero offset"""
-    along, across = beam_offsets(east, north, beam)
-    return (along / MATCH_MAJORS) ** 2 + (across / MATCH_MINORS) ** 2 <= 1.0
-
-
 def larger_beam(a, b):
-    """The record of two splits whose beam has the longer major axis: the
-    match ellipse takes its shape"""
+    """The record of two splits whose beam has the longer major axis"""
     return a if a['beam'][1] >= b['beam'][1] else b
-
-
-def reference_band(subbands):
-    """The imaged subband with the highest peak over rms (the first on a
-    tie): the stronger band of a field, or None"""
-    best = None
-    for name, src in subbands.items():
-        if not src or src.get('peak_snr') is None:
-            continue
-        if best is None or src['peak_snr'] > subbands[best]['peak_snr']:
-            best = name
-    return best
-
-
-def ellipse_stats(plane, cell, center, at, beam):
-    """The brightest and the most negative pixel of ``plane`` (indexed [x, y],
-    its pixel [0, 0] being ``center`` pixels below and right of the phase
-    center) inside the match ellipse of ``beam`` around ``at`` (mas east,
-    north): (peak, [i, j], minimum)"""
-    xs = np.arange(plane.shape[0])[:, None]
-    ys = np.arange(plane.shape[1])[None, :]
-    east = -(xs - center[0]) * cell - at[0]
-    north = (ys - center[1]) * cell - at[1]
-    inside = in_ellipse(east, north, beam)
-    nearest = np.unravel_index(np.argmin(east ** 2 + north ** 2), inside.shape)
-    inside[nearest] = True                  # the position itself, whatever the rounding
-    i, j = np.unravel_index(np.argmax(np.where(inside, plane, -np.inf)), plane.shape)
-    return float(plane[i, j]), [int(i), int(j)], float(np.where(inside, plane, np.inf).min())
 
 
 def band_offset(a, b):
@@ -379,31 +343,6 @@ def band_offset(a, b):
     north = b['peak_offset_mas'][1] - a['peak_offset_mas'][1]
     along, across = beam_offsets(east, north, larger_beam(a, b)['beam'])
     return float(along), float(across)
-
-
-def look_in_ellipse(path, src, ref):
-    """What the dirty image at ``path`` of the split ``src`` has inside the
-    match ellipse around the peak of ``ref``, a band of the same field: the
-    brightest pixel as a measurement (the split's own brightest when that
-    lies inside), and the most negative one in sigma"""
-    beam = larger_beam(src, ref)['beam']
-    cell = src['cell']
-    n = src['imsize']
-    center = n // 2
-    east0, north0 = ref['peak_offset_mas']
-    xc = int(round(center - east0 / cell))
-    yc = int(round(center + north0 / cell))
-    half = int(np.ceil(max(MATCH_MAJORS * beam[1], MATCH_MINORS * beam[0]) / cell)) + 1
-    x_lo, x_hi = min(max(xc - half, 0), n - 1), max(min(xc + half, n - 1), 0)
-    y_lo, y_hi = min(max(yc - half, 0), n - 1), max(min(yc + half, n - 1), 0)
-    with ms.open_image(path) as ia:
-        plane = ia.getchunk(blc=[x_lo, y_lo, 0, 0], trc=[x_hi, y_hi, 0, 0])
-    plane = plane.reshape(x_hi - x_lo + 1, y_hi - y_lo + 1)
-    peak, at, low = ellipse_stats(plane, cell, (center - x_lo, center - y_lo), (east0, north0), beam)
-    x, y = x_lo + at[0], y_lo + at[1]
-    return {'pixel': [x, y],
-            'offset_mas': [round(-(x - center) * cell, 2), round((y - center) * cell, 2)],
-            'peak': peak, 'snr': peak / src['rms'], 'neg_snr': -low / src['rms']}
 
 
 def antennas_with_data(ant_flagged, minimum):
@@ -420,10 +359,30 @@ def usable_antennas(ant_flagged):
     return antennas_with_data(ant_flagged, MIN_ANTENNA_DATA)
 
 
-def start_split(ctx, field, subband, src):
+def common_grid(ctx, field, subbands):
+    """(cell, {subband: off-grid fraction}) of a science field: the finer of
+    the cells its subbands choose, so that a pixel is the same position in
+    each of them and in the joint image. None when no subband will be imaged"""
+    cell = None
+    offgrid = {}
+    for subband, src in subbands.items():
+        if src.get('duplicate_of') or usable_antennas(src['ant_flagged']) < MIN_ANTENNAS:
+            continue
+        own, off = choose_cell(ctx.path(src['path']), ctx.path(layout.image_prefix(field, subband)))
+        offgrid[subband] = off          # at its own cell; a finer one loses no more
+        if cell is None or own < cell:
+            cell = own
+    if cell is None:
+        return None
+    return cell, offgrid
+
+
+def start_split(ctx, field, subband, src, grid=None):
     """Dirty image of one split, its statistics recorded in the sources entry.
-    The CASA images stay on disk for the cleans and finish_split. Returns the
-    dirty image's measurements, or None when the split is skipped."""
+    The CASA images stay on disk for the cleans and finish_split. ``grid`` is
+    what common_grid gave for the field; without it the split chooses its own
+    cell. Returns the dirty image's measurements, or None when the split is
+    skipped."""
     prefix_rel = layout.image_prefix(field, subband)
     prefix = ctx.path(prefix_rel)
     vis = ctx.path(src['path'])
@@ -441,7 +400,10 @@ def start_split(ctx, field, subband, src):
     if src['skipped']:
         return None
 
-    cell, offgrid = choose_cell(vis, prefix)
+    if grid is None:
+        cell, offgrid = choose_cell(vis, prefix)
+    else:
+        cell, offgrid = grid[0], grid[1][subband]
     if is_cal:
         box = None
         imsize = CAL_IMSIZE
@@ -475,47 +437,118 @@ def clean_split(ctx, field, subband, src, dirty, pixel):
     return done
 
 
-def find_source(ctx, field, subbands):
-    """The source of a science field, from the dirty images of its bands
-    (called before any clean). The band with the higher peak over rms is its
-    home, and the source sits at that band's brightest pixel. The other band
-    is looked at inside the match ellipse around it. A field without a
-    detection gets the same record around its brightest noise peak: the
-    control. Returns {'home': band, 'bands': {band: measurement}}, or None
-    when no band was imaged."""
-    home = reference_band(subbands)
-    if home is None:
+def joint_image(ctx, field, subbands, dirty):
+    """Dirty image of the imaged subbands of a science field together, on the
+    grid they share. Returns its measurements, or None when fewer than two
+    subbands were imaged. The CASA images stay on disk for finish_joint."""
+    names = []
+    for name in subbands:
+        if name in dirty:
+            names.append(name)
+    if len(names) < 2:
         return None
-    ref = subbands[home]
-    bands = {home: {'pixel': ref['peak_pixel'], 'offset_mas': ref['peak_offset_mas'],
-                    'peak': ref['peak'], 'snr': ref['peak_snr']}}
-    for name, src in subbands.items():
-        if name == home or not src or src.get('peak_snr') is None:
-            continue
+    first = subbands[names[0]]
+    prefix = ctx.path(layout.image_prefix(field, JOINT))
+    clear_products(prefix)
+    vis = []
+    for name in names:
+        vis.append(ctx.path(subbands[name]['path']))
+    cell, imsize = first['cell'], first['imsize']
+    made = dirty_image(vis, field, prefix, cell, imsize)
+    x, y = made['peak_pixel']
+    center = imsize // 2
+    return {'bands': names, 'rms': made['rms'], 'peak': made['peak'], 'snr': made['peak'] / made['rms'],
+            'neg_snr': -made['min'] / made['rms'], 'pixel': [x, y],
+            'offset_mas': [round(-(x - center) * cell, 2), round((y - center) * cell, 2)],
+            'beam': made['beam'], 'psf_sidelobe': made['psf_sidelobe'], 'cell': cell, 'imsize': imsize}
+
+
+def read_band(ctx, field, name, src, pixel, offset_mas):
+    """What the dirty image of one subband has at ``pixel``: a measurement,
+    with the fraction of the band's own brightest pixel that it is"""
+    if pixel == src['peak_pixel']:
+        value = src['peak']
+    else:
         dirty = ctx.path(layout.image_prefix(field, name)) + '.residual'       # no clean yet: the dirty image
-        bands[name] = look_in_ellipse(dirty, src, ref)
-    return {'home': home, 'bands': bands}
+        value = pixel_value(dirty, pixel[0], pixel[1])
+    return {'pixel': [int(pixel[0]), int(pixel[1])], 'offset_mas': offset_mas, 'peak': value,
+            'snr': value / src['rms'], 'own_fraction': value / src['peak']}
+
+
+def find_source(ctx, field, subbands, joint):
+    """The source of a science field, from the dirty images of its bands and
+    their joint image (called before any clean). At DETECT_SNR the brightest
+    pixel of the joint image is the source ('via': 'joint'). Under it, a band
+    whose own brightest pixel reaches DETECT_SNR is ('via': 'band'), the
+    stronger when both do. Every imaged band is read at the source's pixel,
+    and the stronger one there is its home. A field without a detection gets
+    the same record around the brightest pixel of its joint image: the
+    control. Returns {'via', 'snr' (what was held against DETECT_SNR),
+    'joint', 'home', 'bands': {band: measurement}}, or None when no band
+    was imaged."""
+    strongest = None
+    for name, src in subbands.items():
+        if not src or src.get('peak_snr') is None:
+            continue
+        if strongest is None or src['peak_snr'] > subbands[strongest]['peak_snr']:
+            strongest = name
+    if strongest is None:
+        return None
+    via = 'joint'
+    if joint is None or (joint['snr'] < DETECT_SNR and subbands[strongest]['peak_snr'] >= DETECT_SNR):
+        via = 'band'
+    if via == 'joint':
+        pixel, offset, snr = joint['pixel'], joint['offset_mas'], joint['snr']
+    else:
+        ref = subbands[strongest]
+        pixel, offset, snr = ref['peak_pixel'], ref['peak_offset_mas'], ref['peak_snr']
+    bands = {}
+    home = None
+    for name, src in subbands.items():
+        if not src or src.get('peak_snr') is None:
+            continue
+        bands[name] = read_band(ctx, field, name, src, pixel, offset)
+        if home is None or bands[name]['snr'] > bands[home]['snr']:
+            home = name
+    if via == 'band':
+        home = strongest
+    return {'via': via, 'snr': snr, 'joint': joint, 'home': home, 'bands': bands}
 
 
 def counted(source, band):
     """True when ``band`` counts toward a source: its home band, or the
-    other band when it reaches MATCH_SNR inside the match ellipse"""
+    other band when it reaches BAND_SNR at the source's pixel"""
     seen = source['bands'].get(band)
     if seen is None:
         return False
-    return band == source['home'] or seen['snr'] >= MATCH_SNR
+    return band == source['home'] or seen['snr'] >= BAND_SNR
 
 
 def where_to_clean(src, source, subband):
-    """The pixel a science split is cleaned at, or None: the one it has of
-    the field's source when it counts toward a detection, else its own
-    brightest when that reaches CLEAN_SNR (for its flux)"""
-    home = source['bands'][source['home']]
-    if home['snr'] >= DETECT_SNR and counted(source, subband):
+    """The pixel a science split is cleaned at, or None: the source's when
+    the band counts toward a detection, else its own brightest when that
+    reaches CLEAN_SNR (for its image)"""
+    if source['snr'] >= DETECT_SNR and counted(source, subband):
         return source['bands'][subband]['pixel']
     if src['peak_snr'] >= CLEAN_SNR:
         return src['peak_pixel']
     return None
+
+
+def finish_joint(ctx, field, source):
+    """Keep a cutout of the joint dirty image around a detection found in
+    it, and remove the CASA images of the joint image"""
+    joint = source.get('joint') if source else None
+    if joint is None:
+        return
+    prefix_rel = layout.image_prefix(field, JOINT)
+    prefix = ctx.path(prefix_rel)
+    if source['via'] == 'joint' and source['snr'] >= DETECT_SNR:
+        x, y = joint['pixel']
+        joint['cutout_blc'] = export_cutout(f'{prefix}.residual', f'{prefix}.fits', x, y)
+        joint['fits'] = f'{prefix_rel}.fits'
+    tables = [f'{prefix}.{ext}' for ext in TCLEAN_EXTS if os.path.exists(f'{prefix}.{ext}')]
+    ctasks.rmtables(tables)
 
 
 def finish_split(ctx, field, subband, src, dirty, source):
@@ -534,10 +567,11 @@ def finish_split(ctx, field, subband, src, dirty, source):
         src['fits'] = f'{prefix_rel}.fits'
         src['residual'] = f'{prefix_rel}_residual.fits'
     looks = ''
-    if source is not None and subband != source['home']:
+    if source is not None and subband in source['bands']:
         seen = source['bands'][subband]
         if seen['pixel'] != src['peak_pixel']:
-            looks = f'; {seen["snr"]:.1f} sigma in the ellipse of the {source["home"]} peak'
+            where = 'joint image' if source['via'] == 'joint' else f'{source["home"]} band'
+            looks = f'; {seen["snr"]:.1f} sigma at the brightest pixel of the {where}'
 
     state = 'cleaned' if src['cleaned'] else 'dirty'
     if src['cleaned'] and not src['clean_ok']:
@@ -565,16 +599,20 @@ def run(ctx):
         if not ctx.wanted(field):
             continue
         science = ctx.is_science(field)
+        grid = None
+        if science:
+            grid = common_grid(ctx, field, subbands)
         dirty = {}
         for subband, src in subbands.items():
-            made = start_split(ctx, field, subband, src)
+            made = start_split(ctx, field, subband, src, grid)
             if made is None:
                 print(f'[imaging] {field}/{subband}: skipped, {src["skipped"]}')
                 continue
             dirty[subband] = made
         source = None
         if science:
-            source = find_source(ctx, field, subbands)       # on the dirty images, before any clean
+            joint = joint_image(ctx, field, subbands, dirty)
+            source = find_source(ctx, field, subbands, joint)       # on the dirty images, before any clean
             ctx.detections[field] = source
         for subband, made in dirty.items():
             src = subbands[subband]
@@ -585,4 +623,10 @@ def run(ctx):
                 src.update(clean_split(ctx, field, subband, src, made, pixel))
             line = finish_split(ctx, field, subband, src, made, source)
             print(f'[imaging] {line}')
+        if science and source is not None and source.get('joint'):
+            joint = source['joint']
+            print(f'[imaging] {field}/{JOINT}: {joint["snr"]:.1f} sigma at {np.hypot(*joint["offset_mas"]):.0f} mas, '
+                  f'rms {joint["rms"] * 1e6:.0f} uJy, highest sidelobe {joint["psf_sidelobe"]}; '
+                  f'source found in the {source["via"]} image' + ('' if source['snr'] >= DETECT_SNR else ': none'))
+            finish_joint(ctx, field, source)
         ctx.save()

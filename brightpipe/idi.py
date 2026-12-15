@@ -7,6 +7,9 @@ glance before import. Nothing here modifies a file, and nothing here needs
 CASA; it only uses astropy.
 
 Standalone use:  python -m brightpipe.idi file1.idifits [file2.idifits ...]
+
+Each file gets a few lines and a last one, ``check:``, that says ok or what
+prepwork would stop on.
 """
 
 import os
@@ -48,8 +51,23 @@ def _iso(jd):
     return Time(jd, format='jd').iso[:19]
 
 
+def visibility_rows(uv, ants):
+    """Visibility rows per antenna name, from the BASELINE column of UV_DATA
+    (256 times the first antenna plus the second). A pass over the file,
+    about a second per GB."""
+    base = np.asarray(uv.data['BASELINE']).astype(int)
+    first = base // 256
+    second = base % 256
+    rows = {}
+    for number, name in ants.items():
+        rows[name] = int(((first == number) | (second == number)).sum())
+    return rows
+
+
 def inspect(path):
-    """Summarize one FITS-IDI file as a JSON-serializable dict"""
+    """Summarize one FITS-IDI file as a JSON-serializable dict. Where an
+    antenna has no Tsys or no gain-curve row, ``uv.rows_per_antenna`` says
+    whether it has visibilities in the file at all."""
     from astropy.io import fits
     from astropy.time import Time
 
@@ -184,7 +202,35 @@ def inspect(path):
 
         report['phase_cal'] = 'PHASE-CAL' in names or 'PHASE_CAL' in names
 
+        # --- an antenna without an entry: was it in this file's scans at all?
+        lacking = []
+        if report['tsys']:
+            lacking += report['tsys']['missing_antennas']
+            for name, entry in report['tsys']['antennas'].items():
+                if 'min' not in entry:
+                    lacking.append(name)
+        if report['gain_curve']:
+            lacking += report['gain_curve']['missing_antennas']
+        if lacking and report['uv'] and 'BASELINE' in hdul['UV_DATA'].columns.names:
+            report['uv']['rows_per_antenna'] = visibility_rows(hdul['UV_DATA'], ants)
+
     return report
+
+
+def with_data(report, names):
+    """The antennas named, each with what the file holds of it: 'MK (no
+    visibilities in this file)' or 'MK (5040 visibility rows)'. The bare
+    name when the file was not looked through."""
+    rows = (report.get('uv') or {}).get('rows_per_antenna')
+    said = []
+    for name in names:
+        if rows is None:
+            said.append(name)
+        elif rows.get(name, 0) == 0:
+            said.append(f'{name} (no visibilities in this file)')
+        else:
+            said.append(f'{name} ({rows[name]} visibility rows)')
+    return ', '.join(said)
 
 
 def check_tables(report, tsys_missing_ok=()):
@@ -203,21 +249,22 @@ def check_tables(report, tsys_missing_ok=()):
         missing = [a for a in ts.get('missing_antennas', []) if a.upper() not in ok]
         nogood = [a for a, e in ts['antennas'].items() if 'min' not in e and a.upper() not in ok]
         if missing:
-            problems.append(f'no Tsys for {", ".join(missing)}')
+            problems.append(f'no Tsys for {with_data(report, missing)}')
         if nogood:
-            problems.append(f'Tsys present but no usable values for {", ".join(nogood)}')
+            problems.append(f'Tsys present but no usable values for {with_data(report, nogood)}')
     gc = report.get('gain_curve')
     if gc is None:
         problems.append('no GAIN_CURVE table (fixgains rewrites rows, it cannot create them)')
     else:
         missing = [a for a in gc.get('missing_antennas', []) if a.upper() not in ok]
         if missing:
-            problems.append(f'no gain-curve row for {", ".join(missing)}')
+            problems.append(f'no gain-curve row for {with_data(report, missing)}')
     return problems
 
 
-def summary(report):
-    """Human-readable few-line summary of an inspect() report"""
+def summary(report, tsys_missing_ok=()):
+    """Human-readable few-line summary of an inspect() report, ending in
+    the verdict of check_tables: ok, or what is wrong"""
     lines = [report['file']]
     nm = report['name']
     head = (f'session {nm["session"]} BIN{nm["bin"]} SRC{nm["src"]}'
@@ -244,7 +291,7 @@ def summary(report):
         bad = sum(a['bad'] for a in ts['antennas'].values())
         tot = sum(a['values'] for a in ts['antennas'].values())
         span = f', {ts["start"][11:16]} -> {ts["end"][11:16]}' if 'start' in ts else ''
-        miss = (', missing: ' + ' '.join(ts['missing_antennas'])
+        miss = (', missing: ' + with_data(report, ts['missing_antennas'])
                 if ts['missing_antennas'] else '')
         lines.append(f'  SYSTEM_TEMPERATURE: {n_has}/{n_all} antennas{span}, '
                      f'{rng}, {bad} bad of {tot}{miss}')
@@ -260,7 +307,7 @@ def summary(report):
         for name, entry in gc['antennas'].items():
             s = entry.get(p, {}).get('sens') if p else None
             dpfu.append(f'{name}={s[0]:.3g}' if s else f'{name}=?')
-        miss = (', missing: ' + ' '.join(gc['missing_antennas'])
+        miss = (', missing: ' + with_data(report, gc['missing_antennas'])
                 if gc['missing_antennas'] else '')
         lines.append(f'  GAIN_CURVE: {n_has}/{n_all} antennas{miss}; '
                      f'DPFU {" ".join(dpfu)}')
@@ -270,6 +317,8 @@ def summary(report):
     if fl:
         reasons = ', '.join(f'{k} ({v})' for k, v in sorted(fl['reasons'].items(), key=lambda kv: -kv[1]))
         lines.append(f'  FLAG: {fl["rows"]} rows, {fl["seconds"] / 3600:.1f} antenna-hours; {reasons}')
+    problems = check_tables(report, tsys_missing_ok)
+    lines.append('  check: ' + ('; '.join(problems) if problems else 'ok'))
     return '\n'.join(lines)
 
 

@@ -444,14 +444,14 @@ def _one(snr, other=None):
     bands = {'upper': {'snr': snr}}
     if other is not None:
         bands['lower'] = {'snr': other}
-    return {'home': 'upper', 'bands': bands}
+    return {'via': 'joint', 'snr': snr, 'home': 'upper', 'bands': bands}
 check(_cat.DETECT_SNR < _cat.NOISE_CEILING_SNR and _cat.classify(_one(_cat.DETECT_SNR + 0.01)) == _cat.CANDIDATE
       and _cat.classify(_one(_cat.NOISE_CEILING_SNR + 0.01)) == _cat.SINGLE
       and _cat.classify(_one(_cat.DETECT_SNR - 0.01)) == 'none',
-      'classify: one band at the threshold is a candidate up to the noise ceiling and a detection above it')
-check(_cat.classify(_one(8.0, _cat.MATCH_SNR)) == _cat.DUAL and _cat.classify(_one(8.0, _cat.MATCH_SNR - 0.01)) == _cat.SINGLE
+      'classify: a source at the threshold is a candidate up to the noise ceiling and a detection above it')
+check(_cat.classify(_one(8.0, _cat.BAND_SNR)) == _cat.DUAL and _cat.classify(_one(8.0, _cat.BAND_SNR - 0.01)) == _cat.SINGLE
       and _cat.classify(_one(5.9, 7.0)) == 'none',
-      'classify: dual-band needs the threshold in the home band and MATCH_SNR in the other inside its ellipse')
+      'classify: dual-band needs the threshold in the image the source was found in and BAND_SNR in the other band at its pixel')
 
 # --- association from catalog_fields.ecsv against a synthetic 4FGL table (CASA-free)
 from brightpipe import association as _assoc
@@ -486,7 +486,7 @@ with tempfile.TemporaryDirectory() as tmp:
           'a blank as None among numbers and as an empty text among text')
     header = open(fields_path).read().split('session,field')[0]
     check('name: lower_flux, unit: Jy' in header and 'name: lower_peak, unit: Jy / beam' in header
-          and 'the detection statistic' in header,
+          and 'robust rms of the dirty image' in header,
           'the header of a table carries the unit of each column and the line on what it holds')
     t = _Table({'Source_Name': ['4FGL J1342.0+1043'], 'RAJ2000': [205.52], 'DEJ2000': [10.72],
                 'Conf_68_SemiMajor': [0.05], 'Conf_68_SemiMinor': [0.04], 'Conf_68_PosAng': [30.0],
@@ -617,6 +617,9 @@ groups = _short.apply_cutoff(rows, 2.0)
 check([r['passes'] for r in rows] == [False, True, False, True, False]
       and [r['rank_in_fermi'] for r in rows] == [None, 1, 2, 1, None] and sorted(groups) == ['F1', 'F2'],
       'a source passes at the cutoff or above; a repeat and an unscored source do not, and neither is ranked')
+check([(r['fermi'], r['session'], r['field']) for r in sorted(rows, key=_short.fermi_order)]
+      == [('F1', 'B', 'P001P00'), ('F1', 'A', 'P001P01'), ('F1', 'A', 'P001P00'), ('F2', 'A', 'P002P00'), ('F3', 'B', 'P003P00')],
+      'the tables run by Fermi source name; within one, its ranked sources by rank and then the repeats')
 sl_columns = _short.table_columns()
 check(_tables.names(sl_columns) == _short.COLUMNS and all(len(c) == 4 and c[3] for c in sl_columns),
       'every column of the shortlist tables has a description, taken from the session tables or its own')
@@ -675,6 +678,9 @@ with tempfile.TemporaryDirectory() as tmp:
     check(ready == [os.path.join(tmp, 'BB435B')] and waiting == ['BB435A', 'BB435C'],
           'the shortlist reads the session folders whose catalog step is complete and names the others, '
           'one left half-rerun with an old catalog on disk among them')
+    check(_short.session_lines([('BB435B', 'read'), ('BB435O', 'read')], waiting)
+          == ['BB435A: ' + _short.LEFT_OUT, 'BB435B: read', 'BB435C: ' + _short.LEFT_OUT, 'BB435O: read'],
+          'the sessions get a line each in one list by name, the ones left out in their place')
     os.chdir(os.path.join(tmp, 'notes'))
     try:
         _short.main(['--lr', '2'])
@@ -748,127 +754,158 @@ check(_layout.plot('tsys', 'apriorical') == os.path.join('plots', '05_tsys.png')
       and _layout.plot('fermi', 'association') == os.path.join('plots', '12_fermi.png'),
       'layout.plot numbers a plot by the step that first makes it')
 
-# --- the two bands at the same position: a beam-shaped ellipse
+# --- how far apart two bands put their brightest pixel, in axes of the larger beam
 low = {'beam': [2.0, 8.0, 0.0], 'peak_offset_mas': [0.0, 0.0]}            # major axis north-south
 def _up(east, north):
     return {'beam': [1.0, 4.0, 0.0], 'peak_offset_mas': [east, north]}
 check(_img.band_offset(low, _up(5.0, 20.0)) == (2.5, 2.5), 'band_offset: majors along and minors across the larger beam')
-check(_img.in_ellipse(0.0, 20.0, low['beam']) and _img.in_ellipse(5.0, 0.0, low['beam']),
-      'in_ellipse: 2.5 majors along the beam or 2.5 minors across it is inside the ellipse')
-check(not _img.in_ellipse(20.0, 0.0, low['beam']) and not _img.in_ellipse(5.0, 20.0, low['beam']),
-      'in_ellipse: 20 mas across the beam passed a circle of three majors and fails the ellipse')
-check(_img.in_ellipse(20.0, 0.0, [2.0, 8.0, 90.0]), 'in_ellipse follows the position angle of the beam')
 
-# --- the look itself: a plane [x, y] with the phase center at pixel (20, 20), a north-south beam
+# --- the source of a field: the brightest pixel of the joint image, each band read there (the image reads are faked)
 import numpy as np
-plane = np.zeros((41, 41))
-plane[20, 26] = 5.0         # 6 mas north of the center: inside (3 majors of 8 mas along the beam)
-plane[10, 20] = 9.0         # 10 mas east: outside (3 minors of 2 mas across it)
-plane[20, 15] = -4.0        # 5 mas south: inside
-peak_in, at_in, low_in = _img.ellipse_stats(plane, 1.0, (20, 20), (0.0, 0.0), [2.0, 8.0, 0.0])
-check(peak_in == 5.0 and at_in == [20, 26] and low_in == -4.0,
-      'ellipse_stats takes the brightest and the most negative pixel inside the match ellipse, not the brighter one beside it')
-check(_img.ellipse_stats(plane, 1.0, (20, 20), (10.0, 0.0), [2.0, 8.0, 0.0])[0] == 9.0
-      and _img.reference_band({'lower': {'peak_snr': 5.0}, 'upper': {'peak_snr': 7.0}, 'x': {'skipped': 'no'}}) == 'upper'
-      and _img.reference_band({'lower': {'peak_snr': 5.0}, 'upper': {'peak_snr': 5.0}}) == 'lower',
-      'the ellipse follows the position it is given, and the stronger band is the reference (the first on a tie)')
-
-# --- the source of a field: the stronger band's peak, the other band inside its ellipse (the image reads are faked)
 class _Ctx:
     session_name = 'BB435X'
     def field_info(self, name):
         return {}
     def path(self, *parts):
         return '/'.join(parts)
-def _band(subband, snr, east, north, freq, in_ellipse=None):
-    """A split record; ``in_ellipse`` is the SNR its dirty image holds inside the other band's
-    ellipse when its own brightest pixel lies outside it"""
+elsewhere = {}          # (subband, x, y): what a band's dirty image holds at a pixel that is not its brightest
+def _band(subband, snr, east, north, freq, pixel=(100, 100), at=None):
+    """A split record with its brightest pixel at ``pixel``; ``at`` = {(x, y): snr} is what its
+    dirty image holds at other pixels"""
+    for (x, y), value in (at or {}).items():
+        elsewhere[(subband, x, y)] = value * 1e-4
     return {'subband': subband, 'peak_snr': snr, 'rms': 1e-4, 'peak': snr * 1e-4, 'beam': [2.0, 8.0, 0.0],
-            'n_ant': 6, 'peak_pixel': [100, 100], 'peak_offset_mas': [east, north],
-            'offset_mas': float(np.hypot(east, north)), 'freq': freq, 'ra': 270.0, 'dec': -25.0,
-            'in_ellipse': in_ellipse}
-looked = []
+            'n_ant': 6, 'peak_pixel': list(pixel), 'peak_offset_mas': [east, north], 'path': f'splits/P1_{subband}.ms',
+            'offset_mas': float(np.hypot(east, north)), 'freq': freq, 'ra': 270.0, 'dec': -25.0}
+def _joint(snr, pixel=(100, 100), east=0.0, north=0.0):
+    return {'bands': ['lower', 'upper'], 'rms': 7e-5, 'peak': snr * 7e-5, 'snr': snr, 'neg_snr': 4.4,
+            'pixel': list(pixel), 'offset_mas': [east, north], 'beam': [1.0, 4.0, 10.0], 'psf_sidelobe': 0.4,
+            'cell': 1.0, 'imsize': 200}
 cleaned = []
-def _fake_look(path, src, ref):
-    looked.append((src['subband'], ref['subband']))
-    if src['in_ellipse'] is None:             # its own brightest pixel lies inside the ellipse
-        return {'pixel': src['peak_pixel'], 'offset_mas': src['peak_offset_mas'], 'peak': src['peak'],
-                'snr': src['peak_snr'], 'neg_snr': 2.5}
-    return {'pixel': [60, 60], 'offset_mas': [ref['peak_offset_mas'][0] + 1.0, ref['peak_offset_mas'][1] + 2.0],
-            'peak': src['in_ellipse'] * 1e-4, 'snr': src['in_ellipse'], 'neg_snr': 2.5}
+def _fake_pixel(path, x, y):
+    subband = os.path.basename(path).split('_')[1].split('.')[0]
+    return elsewhere[(subband, x, y)]
 def _fake_clean(subband, src, pixel):
     cleaned.append((subband, pixel))
     flux = src['peak'] if pixel == src['peak_pixel'] else 7e-4
     return {'cleaned': True, 'clean_ok': True, 'flux_model': flux, 'clean_pixel': pixel}
-real_look = _img.look_in_ellipse
-_img.look_in_ellipse = _fake_look
-def _field(lower, upper):
+fits = []               # every fit asked for: (split, flux, east, north, free)
+fit_mode = ['good']     # what the stand-in for the visibility fit does: good, wanders or fails
+def _fake_fit(vis, flux, east, north, free=True):
+    fits.append((os.path.basename(vis), flux, east, north, free))
+    if fit_mode[0] == 'fails':
+        return None
+    if fit_mode[0] == 'wanders' and free:
+        return flux * 2, east + 30.0, north
+    if free:
+        return flux, east + 0.2, north - 0.1
+    return flux * 0.9, east, north
+real_fit = _cat.uvfit.fit_point
+_cat.uvfit.fit_point = _fake_fit
+real_pixel = _img.pixel_value
+_img.pixel_value = _fake_pixel
+def _field(lower, upper, joint):
     """find_source, and the one clean of each band that run() makes after it"""
-    del looked[:], cleaned[:]
+    del cleaned[:]
+    del fits[:]
     subbands = {'lower': lower, 'upper': upper}
-    source = _img.find_source(_Ctx(), 'P1', subbands)
+    source = _img.find_source(_Ctx(), 'P1', subbands, joint)
     for name, src in subbands.items():
         pixel = _img.where_to_clean(src, source, name)
         if pixel is not None:
             src.update(_fake_clean(name, src, pixel))
     return subbands, source
-def _component(east, north, flux):
-    """A fitted component at an offset (mas) to the test phase center"""
-    ra, dec = _cat.peak_position({'ra': 270.0, 'dec': -25.0}, [east, north])
-    return {'ra': ra, 'dec': dec, 'total': flux, 'total_err': 1e-4, 'fit_peak': flux, 'fitted_at': 'peak'}
-# the fit box is wider than the beam: a brighter component 14 mas up the beam is something else
-fitted = {'upper': [_component(1.0, 12.5, 6e-4), _component(1.0, 26.0, 9e-4)]}
-
-subbands, found = _field(_band('lower', 8.0, 0.0, 0.0, 4.9e9), _band('upper', 6.5, 1.0, 12.0, 7.6e9))
-near = _cat.field_row_for(_Ctx(), 'P1', subbands, found, fitted)
-check(found['home'] == 'lower' and found['bands']['upper']['pixel'] == [100, 100]
+# both bands peak where the joint image does
+subbands, found = _field(_band('lower', 8.0, 0.0, 0.0, 4.9e9), _band('upper', 6.5, 0.0, 0.0, 7.6e9), _joint(10.0))
+near = _cat.field_row_for(_Ctx(), 'P1', subbands, found)
+check(found['via'] == 'joint' and found['snr'] == 10.0 and found['home'] == 'lower'
       and cleaned == [('lower', [100, 100]), ('upper', [100, 100])],
-      'find_source: the stronger band is the home, and a band whose brightest pixel lies inside the ellipse is cleaned there')
-check(near['class'] == _cat.DUAL and near['upper_flux'] == 6e-4 and near['sep_majors'] == 1.5
-      and near['match_snr'] == 6.5 and 'brightest pixel of its box' not in near['note']
-      and 'source' not in _cat.FIELD_COLUMNS and 'source' not in _cat.SPLIT_COLUMNS,
-      'field_row_for: a band a tooth along the beam is the same source and keeps the flux fitted at its pixel')
+      'find_source: the brightest pixel of the joint image is the source, the stronger band there its home, both cleaned there')
+check(near['class'] == _cat.DUAL and abs(near['upper_flux'] - 6.5e-4) < 1e-12 and near['upper_flux_err'] == 1e-4 and near['found_in'] == 'joint' and near['joint_snr'] == 10.0
+      and near['upper_peak_fraction'] == 1.0 and near['upper_is_lower_limit'] is False and near['beam_pa'] == 10.0
+      and 'brightest pixel of its box' not in near['note'] and 'match_snr' not in _cat.FIELD_COLUMNS
+      and near['upper_fit_east_mas'] == 0.2 and near['upper_fit_north_mas'] == -0.1
+      and [f[0] for f in fits] == ['P1_lower.ms', 'P1_upper.ms'] and abs(fits[1][1] - 6.5e-4) < 1e-12 and fits[1][4] is True,
+      'field_row_for: a dual-band row from the joint record, the flux a free fit to the visibilities started at the source')
 
-subbands, found = _field(_band('lower', 8.0, 0.0, 0.0, 4.9e9), _band('upper', 5.5, 300.0, 100.0, 7.6e9, in_ellipse=3.2))
-apart = _cat.field_row_for(_Ctx(), 'P1', subbands, found, fitted)
-check(looked == [('upper', 'lower')] and ('upper', [100, 100]) in cleaned and apart['class'] == _cat.SINGLE
-      and abs(apart['upper_flux'] - _cat.LIMIT_SIGMA * 1e-4) < 1e-12 and apart['upper_flux_err'] is None
-      and apart['upper_is_limit'] is True and apart['lower_is_limit'] is False
-      and apart['alpha_note'] == '<' and apart['upper_detect_snr'] == 3.2
-      and 'upper: 6 sigma limit' in apart['note'],
-      'a band with nothing counted inside the ellipse gives a limit, not the flux of the unrelated peak it was cleaned at')
-
-# one source on two sidelobes (P243P01 in BB435B): each band's brightest pixel at the threshold, 60 mas apart
-subbands, found = _field(_band('lower', 14.0, 0.0, 0.0, 4.9e9), _band('upper', 9.0, 60.0, 0.0, 7.6e9, in_ellipse=6.4))
-one = _cat.field_row_for(_Ctx(), 'P1', subbands, found, {})
-check(found['home'] == 'lower' and looked == [('upper', 'lower')]
-      and cleaned == [('lower', [100, 100]), ('upper', [60, 60])],
-      'find_source: two brightest pixels apart are one source, and the other band is cleaned once, inside the ellipse')
-check(one['class'] == _cat.DUAL and one['home'] == 'lower' and one['upper_detect_snr'] == 6.4 and one['upper_flux'] == 7e-4
+# one source on two sidelobes (P189P00 in BB435A): the upper band's brightest pixel 60 mas off, 6.4 sigma at the source
+subbands, found = _field(_band('lower', 14.0, 0.0, 0.0, 4.9e9),
+                         _band('upper', 9.0, 60.0, 0.0, 7.6e9, pixel=(40, 100), at={(100, 100): 6.4}), _joint(15.0))
+one = _cat.field_row_for(_Ctx(), 'P1', subbands, found)
+check(found['home'] == 'lower' and cleaned == [('lower', [100, 100]), ('upper', [100, 100])]
+      and abs(found['bands']['upper']['own_fraction'] - 6.4 / 9.0) < 1e-9,
+      'find_source: a band is read and cleaned at the joint pixel, not at its own brightest pixel on a sidelobe')
+check(one['class'] == _cat.DUAL and one['upper_detect_snr'] == 6.4 and abs(one['upper_flux'] - 6.4e-4) < 1e-12
+      and one['upper_is_lower_limit'] is True and one['lower_is_lower_limit'] is False and one['upper_is_limit'] is False
+      and one['alpha'] is None and one['alpha_note'] == 'withheld' and one['upper_peak_fraction'] == 0.71
       and 'upper: the brightest pixel of its box, 9.0 sigma, is 60 mas from the source' in one['note']
-      and _cat.field_classes([one]) == {'P1': _cat.DUAL},
-      'field_row_for: one dual-band row, the band measured inside the ellipse and its far pixel named in the note')
+      and 'its flux is a lower limit' in one['note'] and _cat.field_classes([one]) == {'P1': _cat.DUAL},
+      'a counted band under OWN_PEAK_FRACTION of its own peak keeps its flux as a lower limit, and no index is given')
+subbands, found = _field(_band('lower', 14.0, 0.0, 0.0, 4.9e9),
+                         _band('upper', 9.0, 60.0, 0.0, 7.6e9, pixel=(40, 100), at={(100, 100): 7.5}), _joint(15.0))
+kept = _cat.field_row_for(_Ctx(), 'P1', subbands, found)
+check(kept['upper_is_lower_limit'] is False and kept['alpha'] is not None and kept['alpha_note'] == '',
+      'at or above OWN_PEAK_FRACTION the flux stands and the index is given')
 
-# a second peak far off in the other band, nothing of it inside the ellipse: not a second source
-subbands, found = _field(_band('lower', 14.0, 0.0, 0.0, 4.9e9), _band('upper', 9.0, 600.0, 0.0, 7.6e9, in_ellipse=3.0))
-far = _cat.field_row_for(_Ctx(), 'P1', subbands, found, {})
-check(far['class'] == _cat.SINGLE and far['upper_is_limit'] is True and far['upper_flux_err'] is None and ('upper', [100, 100]) in cleaned
+fit_mode[0] = 'wanders'
+held = _cat.field_row_for(_Ctx(), 'P1', subbands, found)
+check(abs(held['upper_flux'] - 0.9 * 7.5e-4) < 1e-12 and held['upper_fit_east_mas'] is None and held['upper_is_limit'] is False
+      and 'upper: the free fit ended 30.0 mas from the source, position held' in held['note'],
+      'a free fit that leaves its peak is made again with the position held, and the row says so')
+fit_mode[0] = 'fails'
+empty = _cat.field_row_for(_Ctx(), 'P1', subbands, found)
+check(empty['class'] == _cat.DUAL and empty['upper_is_limit'] is True and 'upper: no fit at the source' in empty['note'],
+      'a counted band whose fit fails both ways gives a limit and says so')
+fit_mode[0] = 'good'
+
+# the other band has nothing at the source and a peak elsewhere: a limit, and not a second source
+subbands, found = _field(_band('lower', 14.0, 0.0, 0.0, 4.9e9),
+                         _band('upper', 9.0, 600.0, 0.0, 7.6e9, pixel=(10, 100), at={(100, 100): 3.2}), _joint(12.0))
+far = _cat.field_row_for(_Ctx(), 'P1', subbands, found)
+check(far['class'] == _cat.SINGLE and ('upper', [10, 100]) in cleaned and far['upper_is_limit'] is True
+      and abs(far['upper_flux'] - _cat.LIMIT_SIGMA * 1e-4) < 1e-12 and far['upper_flux_err'] is None
+      and far['lower_is_limit'] is False and far['alpha_note'] == '<' and far['upper_detect_snr'] == 3.2
+      and far['upper_is_lower_limit'] is False
       and 'is 600 mas from the source' in far['note'] and 'upper: 6 sigma limit' in far['note'],
-      'a second peak elsewhere in the box is named in the note and is not a second source')
+      'a band under BAND_SNR at the source gives a limit, not the flux of the unrelated peak it was cleaned at')
 
-subbands, found = _field(_band('lower', 4.8, 0.0, 0.0, 4.9e9), _band('upper', 4.6, 300.0, 100.0, 7.6e9, in_ellipse=2.9))
-noise = _cat.field_row_for(_Ctx(), 'P1', subbands, found, {})
-check(found['home'] == 'lower' and cleaned == [] and noise['class'] == 'none' and noise['match_snr'] == 2.9
-      and noise['ra'] is None and _cat.ellipse_control([noise, near]) == {'snr': 2.9, 'field': 'P1', 'fields': 1},
-      'a field without a detection gets the same look around its brightest noise peak: the chance rate')
+# the joint image under the threshold, one band over it in its own image: the source of that band, as before
+subbands, found = _field(_band('lower', 6.8, 20.0, 30.0, 4.9e9, pixel=(80, 130), at={(100, 100): 3.0}),
+                         _band('upper', 4.0, 0.0, 0.0, 7.6e9, at={(80, 130): 2.0}), _joint(5.5))
+alone = _cat.field_row_for(_Ctx(), 'P1', subbands, found)
+check(found['via'] == 'band' and found['home'] == 'lower' and found['snr'] == 6.8
+      and found['bands']['upper']['pixel'] == [80, 130] and cleaned == [('lower', [80, 130])],
+      'find_source: under the threshold in the joint image, a band at the threshold in its own image is the source')
+check(alone['class'] == _cat.SINGLE and alone['found_in'] == 'lower' and alone['offset_mas'] == round(float(np.hypot(20.0, 30.0)), 2)
+      and alone['joint_snr'] == 5.5 and alone['upper_is_limit'] is True and alone['beam_pa'] == 0.0,
+      'field_row_for: a source found in one band sits at that band\'s brightest pixel and says which band')
+
+# nothing anywhere: the record sits on the brightest pixel of the joint image, the control
+subbands, found = _field(_band('lower', 4.8, 300.0, 100.0, 4.9e9, pixel=(20, 20), at={(100, 100): 3.9}),
+                         _band('upper', 4.6, 0.0, 200.0, 7.6e9, pixel=(100, 180), at={(100, 100): 2.9}), _joint(5.2))
+noise = _cat.field_row_for(_Ctx(), 'P1', subbands, found)
+check(found['via'] == 'joint' and cleaned == [] and noise['class'] == 'none' and noise['upper_detect_snr'] == 2.9
+      and noise['ra'] is None and noise['found_in'] is None
+      and _cat.band_control([noise, near]) == {'snr': 2.9, 'field': 'P1', 'fields': 1},
+      'a field without a detection is read at the brightest pixel of its joint image: the chance rate of a band counting')
 check(noise['lower_is_limit'] is True and noise['upper_is_limit'] is True and noise['lower_flux_err'] is None
-      and abs(noise['lower_flux'] - _cat.LIMIT_SIGMA * 1e-4) < 1e-12 and noise['lower_snr'] is None and noise['alpha'] is None,
+      and abs(noise['lower_flux'] - _cat.LIMIT_SIGMA * 1e-4) < 1e-12 and noise['lower_snr'] is None and noise['alpha'] is None
+      and noise['lower_is_lower_limit'] is None,
       'a field with nothing found carries a limit in each imaged band, not a flux')
+
+# one band imaged: no joint image, the band's own brightest pixel decides
+lone = {'lower': dict(short, ra=270.0, dec=-25.0), 'upper': _band('upper', 7.0, 5.0, 5.0, 7.6e9)}
+source = _img.find_source(_Ctx(), 'P1', lone, None)
+single = _cat.field_row_for(_Ctx(), 'P1', lone, source)
+check(source['via'] == 'band' and source['joint'] is None and single['class'] == _cat.SINGLE
+      and single['found_in'] == 'upper' and single['joint_snr'] is None and '3 usable antennas' in single['note'],
+      'a field with one band imaged has no joint image and is decided on that band')
 unimaged = {'lower': dict(short, ra=270.0, dec=-25.0), 'upper': dict(short, ra=270.0, dec=-25.0)}
-bare = _cat.field_row_for(_Ctx(), 'P1', unimaged, _img.find_source(_Ctx(), 'P1', unimaged), {})
+bare = _cat.field_row_for(_Ctx(), 'P1', unimaged, _img.find_source(_Ctx(), 'P1', unimaged, None))
 check(bare['class'] == _cat.NO_DATA and '3 usable antennas' in bare['note'],
       'a field with no image has no source and keeps one row')
-_img.look_in_ellipse = real_look
+_img.pixel_value = real_pixel
+_cat.uvfit.fit_point = real_fit
 
 # --- what is reported of a band that counts: the residual rms, and the primary beam taken out
 at = {'pixel': [50, 50], 'peak': 1e-3, 'snr': 9.0}
@@ -896,9 +933,12 @@ class _Quiet:
     sources = {'P1': {'lower': {'neg_peak_snr': 5.2}, 'upper': {'neg_peak_snr': 5.8}},
                'P2': {'lower': {'neg_peak_snr': 6.9}, 'upper': {'skipped': 'x'}},
                'CAL': {'lower': {'neg_peak_snr': 9.0}}}
+    detections = {'P1': {'joint': {'neg_snr': 5.4}}, 'P2': {'joint': {'neg_snr': 7.0}}}
 ceiling = _cat.session_ceiling(_Quiet(), [{'field': 'P1', 'class': 'none'}, {'field': 'P2', 'class': _cat.SINGLE}])
 check(ceiling['snr'] == 5.8 and ceiling['field'] == 'P1' and ceiling['subband'] == 'upper' and ceiling['images'] == 2,
       'the noise ceiling is the deepest negative among the images of fields with nothing found')
+check(ceiling['joint'] == {'snr': 5.4, 'field': 'P1', 'images': 1},
+      'the same is measured on the joint images of those fields')
 
 class _Old:
     sources = {'P1': {}}
@@ -912,9 +952,16 @@ try:
     refused = False
 except RuntimeError as e:
     refused = 'rerun with -f imaging' in str(e)
+_Old.detections = {'P1': {'home': 'lower', 'bands': {}}}
+try:
+    _cat.check_sources(_Old())
+    refused_band = False
+except RuntimeError as e:
+    refused_band = 'rerun with -f imaging' in str(e)
 _Old.detections = {'P1': None}
 _cat.check_sources(_Old())
-check(refused, 'the catalog step refuses a session imaged when a field could hold two sources, and takes a field with none')
+check(refused and refused_band,
+      'the catalog step refuses a session imaged before the joint image decided the source, and takes a field with none')
 
 # --- two phase centers on one source are one candidate, across RA = 0 too; the stronger is primary
 pair = [{'pc_ra': 359.99999, 'pc_dec': -25.0, 'lower_detect_snr': 7.0, 'upper_detect_snr': None},
@@ -950,11 +997,23 @@ check(_images.class_marker('none', 'k')['ms'] == _images.QUIET_MS and _images.cl
       'the catalog scatter plots and the sky plots take the same fill; a field with nothing found is a small dot')
 
 # --- the measurements live in reports/splits.json, the run in state.json
+import ast
+assigned = []
+for node in ast.parse(open(_layout.__file__).read()).body:
+    if isinstance(node, ast.Assign):
+        for target in node.targets:
+            assigned.append(target.id)
+twice = sorted(name for name in set(assigned) if assigned.count(name) > 1)
+check(twice == [], f'no name in layout.py is assigned twice {twice}')
+check(_layout.SPLITS == 'splits' and _layout.split_ms('P1P00', 'lower') == os.path.join('splits', 'P1P00_lower.ms')
+      and _layout.SPLIT_REPORT == os.path.join('reports', 'splits.json'),
+      'the split MSs go to splits/<field>_<subband>.ms and the records to reports/splits.json')
 with tempfile.TemporaryDirectory() as tmp:
     run = os.path.join(tmp, 'BB435C')
     os.makedirs(run)
     ctx = PipelineContext.load(run)
     ctx.save()
+    os.makedirs(ctx.path(_layout.split_ms('P1P00', 'lower')))      # as applysplit leaves it
     splits_path = os.path.join(run, 'reports', 'splits.json')
     check(not os.path.exists(splits_path), 'a session with nothing measured writes no splits.json')
     ctx.sources = {'P1P00': {'lower': {'field': 'P1P00', 'subband': 'lower', 'rms': 0.001}}}
@@ -969,6 +1028,8 @@ with tempfile.TemporaryDirectory() as tmp:
     again = PipelineContext.load(run)
     check(again.sources == ctx.sources and again.detections == ctx.detections and again.is_complete('imaging'),
           'load: the two files come back as one context')
+    check(os.path.isfile(splits_path) and os.path.isdir(os.path.join(run, 'splits', 'P1P00_lower.ms')),
+          'with the splits folder in place the records are still written as a file, beside it and not in it')
 
     # a session written before the split: state.json holds the records, with keys since retired
     old = json.load(open(os.path.join(run, 'state.json')))
@@ -1024,9 +1085,25 @@ with tempfile.TemporaryDirectory() as tmp:
         _pipe.check_inputs(ctx)
     check('big.idifits' in out.getvalue() and 'bb435c_mpc.key' not in out.getvalue() and ctx.inputs[1]['bytes'] == 100,
           'a file of input/ that changed after the import is named, and the record keeps what was imported')
+    with open(os.path.join(run, 'input', 'bb435clog.vlba'), 'w') as f:
+        f.write('log')
+    with open(os.path.join(run, 'input', 'notes.txt'), 'w') as f:
+        f.write('notes')
+    out = io.StringIO()
+    with _ctxlib.redirect_stdout(out):
+        _pipe.check_inputs(ctx)
+    check('notes.txt' in out.getvalue() and 'log.vlba' not in out.getvalue(),
+          'an observing log added to input/ after the import is no change; another added file is')
+    os.remove(os.path.join(run, 'input', 'notes.txt'))
     ctx.status.pop('importdata')
     _pipe.check_inputs(ctx)
-    check(ctx.inputs[1]['bytes'] == 101, 'with the import due again the record takes the files as they are')
+    check([(e['name'], e['bytes']) for e in ctx.inputs] == [('bb435c_mpc.key', 3), ('bb435clog.vlba', 3), ('big.idifits', 101)],
+          'with the import due again the record takes the files as they are, the log among them')
+    altered = [dict(e) for e in ctx.inputs]
+    altered[1]['bytes'] = 4
+    removed = [ctx.inputs[0], ctx.inputs[2]]
+    check(_prov.changed_inputs(ctx.inputs, altered) == ['bb435clog.vlba'] and _prov.changed_inputs(ctx.inputs, removed) == ['bb435clog.vlba'],
+          'an observing log that was recorded and then altered or removed is named')
     _prov.DIGEST_MAX_BYTES = keep
     ctx.ran['catalog'] = dict(soft, finished=_prov.stamp())
     ctx.save()

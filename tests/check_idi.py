@@ -28,8 +28,14 @@ def check(cond, msg):
 ANTS = ['FD', 'PT', 'KP', 'LA']
 
 
-def make_idi(path, with_tsys=True, gc_missing=('LA',), nrow=200):
+def make_idi(path, with_tsys=True, gc_missing=('LA',), nrow=200, tsys_missing=(), no_data=()):
+    """``tsys_missing`` antennas get no Tsys rows; ``no_data`` antennas are on no baseline"""
     jd0 = Time('2024-03-01', scale='utc').jd
+    pairs = []
+    for i in range(1, 5):
+        for j in range(i + 1, 5):
+            if ANTS[i - 1] not in no_data and ANTS[j - 1] not in no_data:
+                pairs.append(256 * i + j)
     ag = fits.BinTableHDU.from_columns([
         fits.Column(name='ANNAME', format='8A', array=np.array(ANTS)),
         fits.Column(name='NOSTA', format='1J', array=np.arange(1, 5)),
@@ -38,6 +44,7 @@ def make_idi(path, with_tsys=True, gc_missing=('LA',), nrow=200):
     uv = fits.BinTableHDU.from_columns([
         fits.Column(name='DATE', format='1D', array=np.full(nrow, jd0)),
         fits.Column(name='TIME', format='1D', array=np.linspace(0.10, 0.40, nrow)),
+        fits.Column(name='BASELINE', format='1J', array=np.resize(pairs, nrow)),
         fits.Column(name='FLUX', format='16E', array=np.zeros((nrow, 16), 'f4')),
     ], name='UV_DATA')
     hdus = [fits.PrimaryHDU(), ag, uv]
@@ -46,10 +53,12 @@ def make_idi(path, with_tsys=True, gc_missing=('LA',), nrow=200):
         t = np.tile(np.linspace(0.11, 0.39, 10), 4)
         tsys = rng.uniform(25, 180, (40, 8)).astype('f4')
         tsys[3, :] = 999.9          # one bad row
+        number = np.repeat(np.arange(1, 5), 10)
+        has = np.array([ANTS[k - 1] not in tsys_missing for k in number])
         hdus.append(fits.BinTableHDU.from_columns([
-            fits.Column(name='TIME', format='1D', array=t),
-            fits.Column(name='ANTENNA_NO', format='1J', array=np.repeat(np.arange(1, 5), 10)),
-            fits.Column(name='TSYS_1', format='8E', array=tsys),
+            fits.Column(name='TIME', format='1D', array=t[has]),
+            fits.Column(name='ANTENNA_NO', format='1J', array=number[has]),
+            fits.Column(name='TSYS_1', format='8E', array=tsys[has]),
         ], name='SYSTEM_TEMPERATURE'))
     keep = [i + 1 for i, a in enumerate(ANTS) if a not in gc_missing]
     n = len(keep)
@@ -93,8 +102,23 @@ with tempfile.TemporaryDirectory() as tmp:
     check(rL['gain_curve']['missing_antennas'] == ['LA'], 'GAIN_CURVE missing antenna detected')
     check(idi.check_tables(r1) == [], 'complete file passes check_tables')
     check(any('SYSTEM_TEMPERATURE' in p for p in idi.check_tables(rC)), 'missing Tsys table reported')
-    check(idi.check_tables(rL) == ['no gain-curve row for LA'] and idi.check_tables(rL, tsys_missing_ok=['la']) == [],
+    check(idi.check_tables(rL) == ['no gain-curve row for LA (99 visibility rows)']
+          and idi.check_tables(rL, tsys_missing_ok=['la']) == [],
           'missing gain-curve row reported; tsys_missing_ok silences it')
+    check('rows_per_antenna' not in r1['uv'] and rL['uv']['rows_per_antenna'] == {'FD': 101, 'PT': 100, 'KP': 100, 'LA': 99}
+          and idi.summary(r1).endswith('check: ok'),
+          'the visibilities are counted per antenna only in a file where an antenna lacks an entry')
+    fK = os.path.join(tmp, 'VLBA_BB435C_bb435c_BIN0_SRC5_0_x.idifits')
+    make_idi(fK, gc_missing=(), tsys_missing=('KP',), no_data=('KP',))
+    fD = os.path.join(tmp, 'VLBA_BB435C_bb435c_BIN0_SRC6_0_x.idifits')
+    make_idi(fD, gc_missing=(), tsys_missing=('KP',))
+    rK, rD = idi.inspect(fK), idi.inspect(fD)
+    check(idi.check_tables(rK) == ['no Tsys for KP (no visibilities in this file)']
+          and idi.check_tables(rD) == ['no Tsys for KP (100 visibility rows)']
+          and 'missing: KP (no visibilities in this file)' in idi.summary(rK)
+          and idi.summary(rD).endswith('check: no Tsys for KP (100 visibility rows)')
+          and idi.summary(rD, tsys_missing_ok=['KP']).endswith('check: ok'),
+          'an antenna without Tsys is named with what the file holds of it: no visibilities, or how many rows')
     r0['tsys'] = None  # not used below
     r0 = idi.inspect(f0)
     check(abs(r1['gain_curve']['antennas']['FD']['pol1']['sens'][0] - 0.119) < 1e-6, 'DPFU read')
@@ -129,7 +153,9 @@ with tempfile.TemporaryDirectory() as tmp:
     check(len(ctx.fields) == 82 and ctx.is_science('P211P00') and ctx.is_calibrator('1329-049'), 'ctx.fields populated from the key')
     rep = json.load(open(ctx.path('reports/idi_tables.json')))
     check(len(rep) == 2 and rep[0]['tsys'] is not None, 'report lists both files')
-    check('calibration tables complete' in out, 'prepwork passes the table check on complete files')
+    check('calibration tables complete' in out and '2 of 2 files pass the table check' in out
+          and out.count('check: ok') == 2,
+          'prepwork passes the table check on complete files and says so for each')
     state = json.load(open(ctx.path('state.json')))
     check(state['state']['session_code'] == 'BB435C', 'session_code persisted')
 
@@ -143,6 +169,21 @@ with tempfile.TemporaryDirectory() as tmp:
         check(False, 'prepwork stops on a file without Tsys')
     except RuntimeError as e:
         check('SYSTEM_TEMPERATURE' in str(e) and 'by hand' in str(e), 'prepwork stops on a file without Tsys and says what to do')
+    runK = os.path.join(tmp, 'BB435Dnokp'); os.makedirs(runK)
+    make_idi(os.path.join(runK, 'VLBA_BB435D_bb435d_BIN0_SRC0_0_x.idifits'), gc_missing=())
+    make_idi(os.path.join(runK, 'VLBA_BB435D_bb435d_BIN0_SRC5_0_x.idifits'), gc_missing=(), tsys_missing=('KP',), no_data=('KP',))
+    put_key(runK, 'BB435D')
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            prepwork.run(PipelineContext.load(runK))
+        check(False, 'prepwork stops on an antenna without Tsys in one file')
+    except RuntimeError as e:
+        out = buf.getvalue()
+        check('SRC5_0_x.idifits: no Tsys for KP (no visibilities in this file)' in str(e) and 'SRC0' not in str(e)
+              and out.count('check: ok') == 1 and out.count('check: no Tsys for KP') == 1
+              and '1 of 2 files pass the table check' in out and out.index('SRC0') < out.index('SRC5'),
+              'before prepwork stops, every file is printed with its verdict and the count that pass')
     runL = os.path.join(tmp, 'BB435Dnola'); os.makedirs(runL)
     make_idi(os.path.join(runL, 'VLBA_BB435D_bb435d_BIN0_SRC0_0_x.idifits'), with_tsys=True, gc_missing=('LA',))
     put_key(runL, 'BB435D')
