@@ -103,7 +103,7 @@ def _fake_clean(subband, split, pixel):
     return {'cleaned': True, 'clean_ok': True, 'flux_model': flux, 'clean_pixel': pixel}
 fits = []               # every fit asked for: (split, flux, east, north, free)
 fit_mode = ['good']     # what the stand-in for the visibility fit does: good, wanders or fails
-def _fake_fit(vis, flux, east, north, free=True):
+def _fake_fit(vis, ra, dec, flux, east, north, free=True, workdir=None):
     fits.append((os.path.basename(vis), flux, east, north, free))
     if fit_mode[0] == 'fails':
         return None
@@ -112,16 +112,23 @@ def _fake_fit(vis, flux, east, north, free=True):
     if free:
         return flux, east + 0.2, north - 0.1
     return flux * 0.9, east, north
-real_fit = _cat.uvfit.fit_point
-_cat.uvfit.fit_point = _fake_fit
+real_fit = _img.uvfit.fit_point
+_img.uvfit.fit_point = _fake_fit
 real_pixel = _img.pixel_value
 _img.pixel_value = _fake_pixel
+def _fit(subbands, source):
+    """The fit of every band that counts, as run() makes it after find_source"""
+    if source is not None and source['snr'] >= _img.DETECT_SNR:
+        for name, seen in source['bands'].items():
+            if _img.counted(source, name):
+                seen.update(_img.fit_band(_Ctx(), subbands[name], seen))
 def _field(lower, upper, joint):
-    """find_source, and the one clean of each band that run() makes after it"""
+    """find_source, then the fit and the one clean of each band that run() makes after it"""
     del cleaned[:]
     del fits[:]
     subbands = {'lower': lower, 'upper': upper}
     source = _img.find_source(_Ctx(), 'P1', subbands, joint)
+    _fit(subbands, source)
     for name, split in subbands.items():
         pixel = _img.where_to_clean(split, source, name)
         if pixel is not None:
@@ -160,11 +167,13 @@ check(kept['upper_is_lower_limit'] is False and kept['alpha'] is not None and ke
       'at or above OWN_PEAK_FRACTION the flux stands and the index is given')
 
 fit_mode[0] = 'wanders'
+_fit(subbands, found)
 held = _cat.field_row_for(_Ctx(), 'P1', subbands, found)
 check(abs(held['upper_flux'] - 0.9 * 7.5e-4) < 1e-12 and held['upper_fit_east_mas'] is None and held['upper_is_limit'] is False
       and 'upper: the free fit ended 30.0 mas from the source, position held' in held['note'],
       'a free fit that leaves its peak is made again with the position held, and the row says so')
 fit_mode[0] = 'fails'
+_fit(subbands, found)
 empty = _cat.field_row_for(_Ctx(), 'P1', subbands, found)
 check(empty['class'] == _cat.DUAL and empty['upper_is_limit'] is True and 'upper: no fit at the source' in empty['note'],
       'a counted band whose fit fails both ways gives a limit and says so')
@@ -208,6 +217,7 @@ check(noise['lower_is_limit'] is True and noise['upper_is_limit'] is True and no
 # one band imaged: no joint image, the band's own brightest pixel decides
 lone = {'lower': dict(short, ra=270.0, dec=-25.0), 'upper': _band('upper', 7.0, 5.0, 5.0, 7.6e9)}
 source = _img.find_source(_Ctx(), 'P1', lone, None)
+_fit(lone, source)
 single = _cat.field_row_for(_Ctx(), 'P1', lone, source)
 check(source['via'] == 'band' and source['joint'] is None and single['class'] == _cat.SINGLE
       and single['found_in'] == 'upper' and single['joint_snr'] is None and '3 usable antennas' in single['note'],
@@ -216,8 +226,61 @@ unimaged = {'lower': dict(short, ra=270.0, dec=-25.0), 'upper': dict(short, ra=2
 bare = _cat.field_row_for(_Ctx(), 'P1', unimaged, _img.find_source(_Ctx(), 'P1', unimaged, None))
 check(bare['class'] == _cat.NO_DATA and '3 usable antennas' in bare['note'],
       'a field with no image has no source and keeps one row')
+
+# a session imaged by an earlier version: the catalog step says what to run, it does not crash
+class _Old(_Ctx):
+    sources = {'P1': lone}
+    def is_science(self, name):
+        return True
+    def wanted(self, name):
+        return True
+def _refused(record):
+    _Old.detections = {'P1': record}
+    try:
+        _cat.check_sources(_Old())
+    except RuntimeError as e:
+        return '-f imaging' in str(e)
+    return False
+unfitted = _img.find_source(_Ctx(), 'P1', lone, None)
+check(_refused(unfitted) and _refused([]) and _refused({'snr': 9.0}) and not _refused(source) and not _refused(None),
+      'check_sources: a record without the joint rule or without the fit asks for -f imaging; a current one passes')
 _img.pixel_value = real_pixel
-_cat.uvfit.fit_point = real_fit
+_img.uvfit.fit_point = real_fit
+
+# --- uvfit.fit_point: the uvmodelfit call it makes, and the component list read back as offsets
+from brightpipe import uvfit as _uvfit
+calls = []
+def _fake_task(**kw):
+    calls.append(kw)
+    os.makedirs(kw['outfile'])
+class _FakeList:
+    def open(self, path): pass
+    def done(self): pass
+    def getfluxvalue(self, i): return [2e-3, 0.0, 0.0, 0.0]
+    def getrefdir(self, i):
+        return {'m0': {'value': math.radians(270.0 + 0.010 / 3600 / math.cos(math.radians(-25.0)))},
+                'm1': {'value': math.radians(-25.0 - 0.020 / 3600)}}
+sys.modules['casatasks'].uvmodelfit = _fake_task
+sys.modules['casatools'].componentlist = _FakeList
+with tempfile.TemporaryDirectory() as tmp:
+    vis = os.path.join(tmp, 'P1_lower.ms')
+    os.makedirs(vis)
+    work = os.path.join(tmp, 'images')
+    os.makedirs(work)
+    got = _uvfit.fit_point(vis, 270.0, -25.0, 1e-3, 5.0, -8.0, free=True, workdir=work)
+    call = calls[0]
+    check(abs(got[0] - 2e-3) < 1e-15 and abs(got[1] - 10.0) < 1e-6 and abs(got[2] + 20.0) < 1e-6,
+          'fit_point: the flux and the position of the fitted component, as offsets from the phase center in mas')
+    check(call['comptype'] == 'P' and call['sourcepar'] == [1e-3, 0.005, -0.008] and call['varypar'] == [True, True, True]
+          and call['vis'] != vis and os.path.dirname(os.path.dirname(call['vis'])) == work
+          and os.listdir(work) == [],
+          'fit_point: uvmodelfit runs on a copy of the split made in the work folder and removed afterward')
+    _uvfit.fit_point(vis, 270.0, -25.0, 1e-3, 5.0, -8.0, free=False, workdir=work)
+    check(calls[1]['varypar'] == [True, False, False], 'fit_point: with free False the position is held')
+
+check(_cat.spectral_index({'freq': 4.9e9}, {'freq': 7.6e9}, 1e-3, -1.0, 1e-3, -1.0) == (None, None, '')
+      and _cat.spectral_index({'freq': 4.9e9}, {'freq': 7.6e9}, 1e-3, -1.0, 1e-3, 1e-4)[2] == '>',
+      'spectral_index: two limits give no index, one limit a limit')
 
 # --- what is reported of a band that counts: the residual rms, and the primary beam taken out
 at = {'pixel': [50, 50], 'peak': 1e-3, 'snr': 9.0}
@@ -225,12 +288,12 @@ check(_cat.band_snr(at, {'clean_pixel': [50, 50], 'resid_rms': 5e-5}) == 20.0
       and _cat.band_snr(at, {'clean_pixel': [60, 60], 'resid_rms': 5e-5}) is None
       and _cat.band_snr(at, {'clean_pixel': [50, 50]}) is None,
       'the reported SNR of a band is its peak over the residual rms of the image cleaned at that pixel')
-from brightpipe import schedule as _sched
-half_power = math.degrees(_sched.PB_HALF_POWER_X * 299792458.0 / (math.pi * _sched.PB_DIAMETER_M * 7.632e9)) * 60.0
+from brightpipe import schedule as _sched, primarybeam as _pb
+half_power = math.degrees(_pb.PB_HALF_POWER_X * 299792458.0 / (math.pi * _pb.PB_DIAMETER_M * 7.632e9)) * 60.0
 off = {'pointing_offset_arcmin': half_power, 'freq': 7.632e9}
 flux, err, note = _cat.beam_corrected(1e-3, 1e-4, off)
 check(_cat.beam_gain(off) == 0.5 and abs(flux - 2e-3) < 1e-12 and note is None
-      and abs(err - math.hypot(1e-4, 1e-3 * _sched.PB_ERROR_AT_HALF) / 0.5) < 1e-12,
+      and abs(err - math.hypot(1e-4, 1e-3 * _pb.PB_ERROR_AT_HALF) / 0.5) < 1e-12,
       'a flux is divided by the beam gain and takes the beam error in quadrature: 12% at half power')
 check(_cat.beam_corrected(1e-3, -1.0, off) == (2e-3, -1.0, None)
       and _cat.beam_corrected(1e-3, 1e-4, {'pointing_offset_arcmin': 0.0, 'freq': 7.632e9}) == (1e-3, 1e-4, None)
