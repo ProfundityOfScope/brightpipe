@@ -14,6 +14,7 @@ import math
 import io
 import contextlib
 from brightpipe.steps import catalog as _cat
+from brightpipe import catalog_columns as _columns
 
 def check(cond, msg):
     print(('PASS ' if cond else 'FAIL ') + msg)
@@ -45,7 +46,7 @@ with tempfile.TemporaryDirectory() as tmp:
           'the flux of the ratio: the upper band where it has one, else the lower band scaled, no more than the upper limit')
     from brightpipe import tables as _tables
     fields_path = os.path.join(run, 'catalog', 'catalog_fields.ecsv')
-    _tables.write(fields_path, _cat.FIELD_TABLE, rows)
+    _tables.write(fields_path, _columns.FIELD_TABLE, rows)
     back = _tables.read(fields_path)
     check(list(back[0]) == _cat.FIELD_COLUMNS and back[0]['lower_flux'] == 3e-3 and back[0]['upper_flux'] is None
           and back[0]['is_primary'] is True and back[1]['note'] == '' and back[1]['lower_snr'] is None,

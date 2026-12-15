@@ -44,7 +44,7 @@ import os
 import json
 import argparse
 
-from . import association, layout, plots, provenance, schedule, tables
+from . import association, catalog_columns, layout, plots, provenance, schedule, tables
 from .classes import FOUND, better
 from .context import PipelineContext
 
@@ -309,9 +309,8 @@ def image_block(ctx, row):
 def table_columns():
     """The description of the two tables: each column of COLUMNS as the
     session's tables describe it, or as OWN_TABLE does"""
-    from .steps import catalog           # here: the step needs CASA's Python
     described = {}
-    for column in association.ASSOCIATION_TABLE + catalog.FIELD_TABLE + OWN_TABLE:
+    for column in association.ASSOCIATION_TABLE + catalog_columns.FIELD_TABLE + OWN_TABLE:
         described[column[0]] = column
     columns = []
     for name in COLUMNS:

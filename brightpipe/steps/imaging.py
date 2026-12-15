@@ -16,7 +16,9 @@ order (find_source):
 3. with the joint image under DETECT_SNR, a subband whose own brightest
    pixel reaches DETECT_SNR is the source, at that pixel: a source seen in
    one band only is not lost;
-4. each subband is cleaned once: at the source's pixel when it counts, else
+4. a subband that counts toward a detection has a point source fitted to
+   its visibilities (fit_band): that is the flux the catalog reports;
+5. each subband is cleaned once: at the source's pixel when it counts, else
    at its own brightest pixel when that reaches CLEAN_SNR.
 
 The position comes from the joint image because the beam of one band has
@@ -38,7 +40,7 @@ import numpy as np
 import casatools as ctools
 import casatasks as ctasks
 
-from .. import layout, ms, plots
+from .. import layout, ms, plots, uvfit
 
 MAS = 2.06264806e8              # radians -> mas
 PIXELS_PER_BEAM = 3             # cell = beam FWHM / 3
@@ -51,7 +53,7 @@ MAX_OFFGRID_WEIGHT = 0.01       # weight allowed to fall outside the uv grid at 
 MIN_ANTENNAS = 4                # fewer is one closure triangle: no closure amplitude, and a peak search on it is no limit
 MIN_ANTENNA_DATA = 0.25         # an antenna counts with this fraction of its data unflagged (one scan of two)
 CLEAN_SNR = 5.0                 # clean and measure at or above this dirty peak / rms
-DETECT_SNR = 6.0                # the one detection threshold: the brightest pixel of either band's search box
+DETECT_SNR = 6.0                # the one detection threshold: the brightest pixel of the joint image, or of one band's
 BAND_SNR = DETECT_SNR           # what a band needs at the source's pixel to count: the same 6 sigma (Seth, 2026-12-11)
 OWN_PEAK_FRACTION = 0.8         # a counted band reading under this fraction of its own brightest pixel at the joint
                                 # position has its peak on a sidelobe: its flux is a lower limit, no index (Seth, 2026-12-11)
@@ -68,9 +70,10 @@ JOINT = 'joint'                 # the name the joint image of a field takes wher
 # position in 19 of 19 sources, and the brightest pixel of the upper band alone in 6 of 20.
 # The chance rate: on 92 fields with nothing found the joint image reaches 5.85 sigma at most,
 # and the weaker band read at that pixel 3.87 sigma at most.
-# Until 2026-12-11 the source was the brightest pixel of the stronger band and the other band
-# was looked for inside an ellipse of three beam widths around it. That kept a band's sidelobe
-# as the position in three fields of A (P189P00, P169P01, P179P01), with a wrong spectral index.
+FIT_FAR_BEAMS = 0.5             # a free fit that ends farther than this from the source, in beam widths along and
+                                # across the beam, has left its peak: the position is then held (Seth chose the free
+                                # fit, 2026-12-14; the cut is a guard, the fits of BB435A and BB435O moved 0.2 mas
+                                # at the median)
 THRESHOLD_SIGMA = 1.5           # clean threshold in rms (absolute, not tclean's nsigma); the box is tiny, so deep is safe
 SIDELOBE_RADIUS_MAS = 100.0     # where the largest PSF sidelobe is looked for
 # what image_split measures, cleared when a split is skipped
@@ -88,8 +91,8 @@ CUTOUT_PX = 1024                # FITS kept per cleaned split: this many pixels 
 # Products of one image prefix, deliberately explicit.
 TCLEAN_EXTS = ('image', 'model', 'psf', 'residual', 'sumwt', 'pb', 'mask',
                'image.pbcor', 'weight')
-# the log is PyBDSF's own, beside the FITS. The _match files were a split's second clean, made
-# until 2026-12-09: no longer written, and an earlier run's are cleared with the rest
+# the source list and the log are PyBDSF's, written by the catalog step beside the FITS. The
+# _match files are no longer written; those of a session imaged before 2026-12-09 are cleared
 FILE_EXTS = ('.fits', '_residual.fits', '.png', '_srl.csv', '.fits.pybdsf.log',
              '_match.fits', '_match_residual.fits', '_match_srl.csv', '_match.fits.pybdsf.log')
 
@@ -515,6 +518,33 @@ def find_source(ctx, field, subbands, joint):
     return {'via': via, 'snr': snr, 'joint': joint, 'home': home, 'bands': bands}
 
 
+def fit_band(ctx, split, seen):
+    """The flux of one band that counts toward a source: a point source
+    fitted to the band's visibilities (uvmodelfit), flux and position free,
+    started at the source with the value the dirty image has there. Returns
+    {'fit_flux' (Jy), 'fit_moved_mas' (where the fit ended, east and north of
+    the source), 'fit_note'}. A fit that leaves its peak or fails is made
+    again with the position held, and the note says so; when that fails too
+    there is no flux."""
+    east, north = seen['offset_mas']
+    vis = ctx.path(split['path'])
+    start = max(seen['peak'], split['rms'])
+    work = ctx.path(layout.IMAGES)
+    got = uvfit.fit_point(vis, split['ra'], split['dec'], start, east, north, free=True, workdir=work)
+    if got is not None and np.isfinite(got[0]) and got[0] > 0:
+        moved = [got[1] - east, got[2] - north]
+        along, across = beam_offsets(moved[0], moved[1], split['beam'])
+        if along ** 2 + across ** 2 <= FIT_FAR_BEAMS ** 2:
+            return {'fit_flux': got[0], 'fit_moved_mas': moved, 'fit_note': None}
+        note = f'the free fit ended {np.hypot(moved[0], moved[1]):.1f} mas from the source, position held'
+    else:
+        note = 'the free fit failed, position held'
+    got = uvfit.fit_point(vis, split['ra'], split['dec'], start, east, north, free=False, workdir=work)
+    if got is not None and np.isfinite(got[0]) and got[0] > 0:
+        return {'fit_flux': got[0], 'fit_moved_mas': None, 'fit_note': note}
+    return {'fit_flux': None, 'fit_moved_mas': None, 'fit_note': 'no fit at the source'}
+
+
 def counted(source, band):
     """True when ``band`` counts toward a source: its home band, or the
     other band when it reaches BAND_SNR at the source's pixel"""
@@ -614,6 +644,12 @@ def run(ctx):
             joint = joint_image(ctx, field, subbands, dirty)
             source = find_source(ctx, field, subbands, joint)       # on the dirty images, before any clean
             ctx.detections[field] = source
+            if source is not None and source['snr'] >= DETECT_SNR:
+                for subband, seen in source['bands'].items():
+                    if counted(source, subband):
+                        seen.update(fit_band(ctx, subbands[subband], seen))
+                        if seen['fit_flux'] is not None:
+                            print(f'[imaging] {field}/{subband}: fitted flux {seen["fit_flux"] * 1e3:.2f} mJy')
         for subband, made in dirty.items():
             split = subbands[subband]
             pixel = split['peak_pixel']                          # a calibrator is always cleaned, at its peak
