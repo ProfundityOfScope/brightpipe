@@ -234,6 +234,10 @@ def catalog(ctx):
         lines.append(f"- noise ceiling in use {ceiling['in_use']} sigma; this session measures {ceiling['snr']} "
                      f"({ceiling['field']} {ceiling['subband']}, deepest negative of {ceiling['images']} images "
                      f"of fields with nothing found)")
+        if ceiling.get('joint'):
+            joint = ceiling['joint']
+            lines.append(f"- the joint images of the same fields measure {joint['snr']} "
+                         f"({joint['field']}, {joint['images']} images)")
     return lines
 
 

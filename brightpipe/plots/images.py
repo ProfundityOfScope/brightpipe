@@ -132,8 +132,7 @@ MATCH_GREEN = '#7CFC00'     # the match ellipse on an image panel
 
 def detection_panel(ax, row, band):
     """One subband of one source: the image around the source's position, the
-    ring on the peak counted in this band, the match ellipse, the beam and a
-    scale bar. ``row`` and ``band`` are as ``detections_sheet`` takes them."""
+    ring on the peak counted in this band, the beam and a scale bar. ``row`` and ``band`` are as ``detections_sheet`` takes them."""
     from astropy.io import fits as pyfits
     from matplotlib.patches import Ellipse
     half = row['half']
@@ -352,8 +351,9 @@ def peak_positions(points, out, title=None):
 
 def band_offsets(points, out, majors, minors, title=None):
     """Every field with two imaged subbands by how far apart they put their
-    brightest pixel, along and across the beam: a real source sits inside the
-    match ellipse, two unrelated noise peaks far outside. ``points`` =
+    brightest pixel, along and across the beam: a real source sits inside
+    the curve drawn at ``majors`` and ``minors``, two unrelated noise peaks
+    far outside. ``points`` =
     [(field, class, majors along, minors across)]"""
     if not points:
         return None
@@ -380,7 +380,7 @@ def band_offsets(points, out, majors, minors, title=None):
     handles = class_handles(kinds, f'small: nothing found, two unrelated noise peaks ({n_noise} fields)')
     handles[-1].set_color(QUIET)
     handles.append(plt.Line2D([], [], color='#2ca02c', lw=1.3,
-                              label=f'match ellipse, {majors:g} majors by {minors:g} minors'))
+                              label=f'{majors:g} major by {minors:g} minor axes of the larger beam'))
     ax.legend(handles=handles, frameon=False, fontsize=7.5, loc='lower right')
     ax.set_title(title or 'Band offsets', fontsize=9)
     fig.tight_layout()

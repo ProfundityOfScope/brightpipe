@@ -24,7 +24,7 @@ LIST_MORE = 50
 LINE_IN = 0.17            # one line of the list
 NOTE_CHARS = 52           # a source's note is wrapped to this many characters, the width beside its images
 NOTE_LINES = 4            # and cut to this many lines, the room over the next source
-IMAGE_NOTE = 'On an image: cyan ring, the peak counted in the band; green, the match ellipse; white, the beam.'
+IMAGE_NOTE = 'On an image: cyan ring, the peak counted in the band; white, the beam.'
 
 
 def axes_at(fig, left, top, width, height):
@@ -71,6 +71,8 @@ def flux_text(row, band):
         return f'{band}: no flux'
     if row[f'{band}_is_limit'] in (True, 'True'):
         return f'{band}: under {flux * 1e3:.2f} mJy'
+    if row.get(f'{band}_is_lower_limit') in (True, 'True'):
+        return f'{band}: at least {flux * 1e3:.2f} mJy'
     if err is None:
         return f'{band}: {flux * 1e3:.2f} mJy'
     return f'{band}: {flux * 1e3:.2f} ± {err * 1e3:.2f} mJy'
@@ -78,6 +80,8 @@ def flux_text(row, band):
 
 def index_text(row):
     alpha, err = number(row['alpha']), number(row['alpha_err'])
+    if alpha is None and row['alpha_note'] == 'withheld':
+        return 'spectral index: withheld, a band is a lower limit'
     if alpha is None:
         return 'spectral index: none, one band has no flux'
     if row['alpha_note'] == '<':
@@ -288,8 +292,8 @@ LIST_COLUMNS = [(0.0, '', 'left'), (0.35, 'Fermi source', 'left'), (2.2, 'field'
 
 
 def list_lines(fig, top, listed, first):
-    """Lines of the shortlist under a heading: rank, Fermi source, field,
-    class, session, ratio and the page of its Fermi source"""
+    """Lines of the shortlist under a heading: a running number, Fermi
+    source, field, class, session, ratio and the page of its Fermi source"""
     for x, heading, side in LIST_COLUMNS:
         text_at(fig, MARGIN_IN + x, top, heading, fontsize=8, fontweight='bold', ha=side)
     for k, (row, page) in enumerate(listed):
@@ -303,14 +307,14 @@ def shortlist_pdf(out, cutoff, sessions, points, entries, circle_arcmin, sigma_p
     """Write the shortlist PDF. ``sessions`` = [{'code', 'fields', 'found',
     'scored', 'passing'}], ``points`` = [(row, center)] for every scored
     source, ``entries`` = one per Fermi source with a source that passed,
-    best first, as ``fermi_pages`` takes them."""
+    in the order of their pages, as ``fermi_pages`` takes them. The list on
+    the first page follows the same order."""
     plt = mpl()
     from matplotlib.backends.backend_pdf import PdfPages
     passing = []
     for entry in entries:
         for item in entry['items']:
             passing.append(item['row'])
-    passing.sort(key=lambda row: -row['lr'])
     # the list runs over as many pages as it needs, and the Fermi sources follow it
     list_pages = 1
     if len(passing) > LIST_FIRST:

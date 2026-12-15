@@ -225,7 +225,7 @@ class PipelineContext:
         with open(path, encoding='utf-8') as f:
             d = json.load(f)
         splits = None
-        splits_path = os.path.join(workdir, layout.SPLITS)
+        splits_path = os.path.join(workdir, layout.SPLIT_REPORT)
         if os.path.exists(splits_path):
             with open(splits_path, encoding='utf-8') as f:
                 splits = json.load(f)
@@ -234,7 +234,7 @@ class PipelineContext:
     def save(self):
         """Write splits.json, then state.json. The status goes last, so a run
         cut off between the two redoes a step and does not trust a stale one."""
-        splits_path = self.path(layout.SPLITS)
+        splits_path = self.path(layout.SPLIT_REPORT)
         if self.sources or self.detections is not None or os.path.exists(splits_path):
             os.makedirs(os.path.dirname(splits_path), exist_ok=True)
             write_json(splits_path, self.splits_dict(), indent=1)

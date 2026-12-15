@@ -15,10 +15,14 @@ given: none is built in. Written:
 
     associations_all.fits  every scored source, with a ``passes`` column
     shortlist.fits         its rows that pass: the sources at the cutoff or
-                           above, best first, under the same columns
+                           above, under the same columns
     shortlist.pdf          an overview, then a page per Fermi source: a map of
                            its ellipse and phase centers, and under it the
                            subband images of each of its sources that passed
+
+The tables, the list in the PDF and its pages are ordered by Fermi source
+name, which runs with right ascension; the sources of one Fermi source
+follow each other by ratio, highest first.
 
 The two tables are FITS binary tables. Each column has its unit and a line
 on what it holds, and the header names the code, the sessions read, the
@@ -47,7 +51,9 @@ from .context import PipelineContext
 # what a row takes from the session's catalog_fields.ecsv, and from its score
 FIELD_COLUMNS = ['pointing', 'vlass', 'off_axis_arcmin', 'ra', 'dec',
                  'lower_pb', 'lower_detect_snr', 'lower_snr', 'lower_flux', 'lower_flux_err', 'lower_is_limit',
+                 'lower_is_lower_limit',
                  'upper_pb', 'upper_detect_snr', 'upper_snr', 'upper_flux', 'upper_flux_err', 'upper_is_limit',
+                 'upper_is_lower_limit',
                  'alpha', 'alpha_err', 'alpha_note', 'note']
 SCORE_COLUMNS = ['sep_arcmin', 'n', 'inside95', 'flux_mjy', 'flux_from', 'snr', 'position_term', 'area95_arcmin2',
                  'density_deg2', 'expected_chance', 'lr', 'lr_disk']
@@ -95,6 +101,22 @@ def find_sessions(folder):
     return ready, waiting
 
 
+LEFT_OUT = 'no completed catalog in the current format yet, left out (rerun it from catalog)'
+
+
+def session_lines(read, left_out):
+    """One line per session folder, by name: ``read`` = [(name, what was
+    read of it)], ``left_out`` = the names of those without a catalog"""
+    lines = list(read)
+    for name in left_out:
+        lines.append((name, LEFT_OUT))
+    lines.sort()
+    texts = []
+    for name, text in lines:
+        texts.append(f'{name}: {text}')
+    return texts
+
+
 def read_session(session_dir, fermi_path, selected_path):
     """One session: its scored sources joined to their catalog rows, its
     Fermi panels, its counts, and its context for the images"""
@@ -108,8 +130,10 @@ def read_session(session_dir, fermi_path, selected_path):
     if ctx.detections is None:
         raise RuntimeError(f'{code}: no detections on record; rerun the session from imaging')
     for record in ctx.detections.values():
-        if isinstance(record, list):        # until 2026-12-09 a field could hold two sources
-            raise RuntimeError(f'{code}: imaged before a field had one source; rerun the session from imaging')
+        if isinstance(record, list) or (record is not None and 'via' not in record):
+            # until 2026-12-09 a field could hold two sources; until 2026-12-11 its source came from one band
+            raise RuntimeError(f'{code}: imaged before the joint image decided its source; '
+                               'rerun the session from imaging')
     fields_csv = os.path.join(session_dir, layout.CATALOG, 'catalog_fields.ecsv')
     by_field = {}
     found = 0
@@ -180,6 +204,14 @@ def apply_cutoff(rows, cutoff):
         for k, row in enumerate(group):
             row['rank_in_fermi'] = k + 1
     return by_fermi
+
+
+def fermi_order(row):
+    """Sort key of the tables: by Fermi source name, which runs with right
+    ascension; within one Fermi source its ranked sources by rank, then
+    the repeats and the sources without a ratio"""
+    ranked = row['rank_in_fermi'] is not None
+    return (row['fermi'], not ranked, row['rank_in_fermi'] or 0, -(row['lr'] or 0.0), row['session'], row['field'])
 
 
 def did_better(new, old):
@@ -297,8 +329,10 @@ def header_cards(codes, cutoff, fermi_path):
             ('RADESYS', 'ICRS', 'frame of ra and dec')]
 
 
-def run(out_dir, session_dirs, cutoff, fermi_path, selected_path=None):
-    """Score the sessions, write the two tables and the PDF; returns every row"""
+def run(out_dir, session_dirs, cutoff, fermi_path, selected_path=None, left_out=()):
+    """Score the sessions, write the two tables and the PDF; returns every
+    row. ``left_out`` names session folders that were not read; each gets
+    its line among the others."""
     sessions = []
     for session_dir in session_dirs:
         session = read_session(session_dir, fermi_path, selected_path)
@@ -310,11 +344,12 @@ def run(out_dir, session_dirs, cutoff, fermi_path, selected_path=None):
         rows += session['rows']
     mark_repeats(rows)
     by_fermi = apply_cutoff(rows, cutoff)
-    rows.sort(key=lambda row: (row['lr'] is None, -(row['lr'] or 0.0)))
+    rows.sort(key=fermi_order)
     passing = [row for row in rows if row['passes']]
 
     ctx_of = {}
     ceilings = []
+    read = []
     for session in sessions:
         ctx_of[session['code']] = session['ctx']
         session['scored'] = 0
@@ -324,13 +359,15 @@ def run(out_dir, session_dirs, cutoff, fermi_path, selected_path=None):
                 session['scored'] += 1
             if row['passes']:
                 session['passing'] += 1
-        line = (f"{session['code']}: {session['fields']} science fields, {session['found']} sources found, "
+        line = (f"{session['fields']} science fields, {session['found']} sources found, "
                 f"{session['scored']} scored, {session['passing']} at LR {cutoff:g} or more")
         ceiling = session['ctx'].noise_ceiling
         if ceiling:
             ceilings.append(ceiling['snr'])
             line += f"; noise ceiling measured {ceiling['snr']} sigma, {ceiling['in_use']} in use"
-        print(line)
+        read.append((session['code'], line))
+    for text in session_lines(read, left_out):
+        print(text)
     if len(ceilings) > 1:
         print(f'noise ceiling over these sessions: {max(ceilings)} sigma')
     codes = {}
@@ -378,7 +415,7 @@ def run(out_dir, session_dirs, cutoff, fermi_path, selected_path=None):
                 items.append({'row': row, 'sheet': image_block(ctx_of[row['session']], row)})
         if items:
             entries.append({'panel': panels[fermi], 'items': items, 'ratios': ratios})
-    entries.sort(key=lambda entry: -entry['items'][0]['row']['lr'])
+    entries.sort(key=lambda entry: entry['panel']['name'])
     plots.shortlist_pdf(os.path.join(out_dir, 'shortlist.pdf'), cutoff, sessions, points, entries,
                         association.CIRCLE_ARCMIN, association.SIGMA_PER_95)
     print(f'shortlist.pdf: {len(entries)} Fermi sources')
@@ -397,14 +434,15 @@ def main(argv=None):
     args = parser.parse_args(argv)
     layout.send_casa_log(os.devnull)      # no CASA task runs here, so no log is kept
     sessions = args.sessions
+    waiting = []
     if not sessions:
         sessions, waiting = find_sessions(os.curdir)
-        for name in waiting:
-            print(f'{name}: no completed catalog in the current format yet, left out (rerun it from catalog)')
         if not sessions:
+            for text in session_lines([], waiting):
+                print(text)
             raise SystemExit("not running where I'd expect to: no session folders with a catalog here. "
                              'Run this in the folder that holds them, or name them after the cutoff.')
-    return run(args.out, sessions, args.lr, args.fermi, args.selected)
+    return run(args.out, sessions, args.lr, args.fermi, args.selected, left_out=waiting)
 
 
 if __name__ == '__main__':

@@ -98,12 +98,22 @@ def inputs(ctx):
     return found
 
 
+def is_observing_log(name):
+    """True for the observing log of a session, <exp>log.vlba: the pipeline
+    reads nothing from it, so it can be put beside the key file at any time"""
+    return name.lower().endswith('log.vlba')
+
+
 def changed_inputs(recorded, now):
-    """Names of the files that differ between two results of inputs()"""
+    """Names of the files that differ between two results of inputs(). An
+    observing log that was added since is not a change; one that was
+    recorded and then altered or removed is."""
     before = {entry['name']: entry for entry in recorded}
     after = {entry['name']: entry for entry in now}
     names = []
     for name in sorted(set(before) | set(after)):
+        if name not in before and is_observing_log(name):
+            continue
         if before.get(name) != after.get(name):
             names.append(name)
     return names

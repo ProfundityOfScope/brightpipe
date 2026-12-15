@@ -38,19 +38,31 @@ def run(ctx):
     # 3. Are the files whole: one session, and Tsys plus a gain-curve row for
     #    every antenna? Tsys cannot be invented later (the hand edit, as for
     #    BB435C); fixgains rewrites gain rows but cannot create them.
-    reports = [idi.inspect(f) for f in idifits]
+    #    Each file is printed with its verdict as it is read, so a stop
+    #    further down comes after the state of every file is on the page.
+    reports = []
+    for f in idifits:
+        report = idi.inspect(f)
+        reports.append(report)
+        print(idi.summary(report, ctx.config.tsys_missing_ok), flush=True)
     parsed = [p for p in (idi.parse_filename(f) for f in idifits) if p]
     codes = sorted({p['session'] for p in parsed})
     if len(codes) > 1:
         raise RuntimeError(f'idifits files come from more than one session: {codes}')
-    problems = [f'{r["file"]}: {p}' for r in reports
-                for p in idi.check_tables(r, ctx.config.tsys_missing_ok)]
+    problems = []
+    ready = 0
+    for r in reports:
+        found = idi.check_tables(r, ctx.config.tsys_missing_ok)
+        if not found:
+            ready += 1
+        for p in found:
+            problems.append(f'{r["file"]}: {p}')
+    print(f'[prepwork] {ready} of {len(reports)} files pass the table check')
     if problems:
         raise RuntimeError(
             '[prepwork] idifits files are not ready for import:\n  ' + '\n  '.join(problems)
             + '\nFix the files by hand (casavlbitools.fitsidi.append_tsys / append_gc) or '
               'list antennas that were never observed in config.tsys_missing_ok, then rerun.')
-    print('\n'.join(idi.summary(r) for r in reports))
     print('[prepwork] calibration tables complete in every file')
 
     # 3b. Does the schedule explain every source in the files? Cheaper to
