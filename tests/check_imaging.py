@@ -97,9 +97,9 @@ cleaned = []
 def _fake_pixel(path, x, y):
     subband = os.path.basename(path).split('_')[1].split('.')[0]
     return elsewhere[(subband, x, y)]
-def _fake_clean(subband, src, pixel):
+def _fake_clean(subband, split, pixel):
     cleaned.append((subband, pixel))
-    flux = src['peak'] if pixel == src['peak_pixel'] else 7e-4
+    flux = split['peak'] if pixel == split['peak_pixel'] else 7e-4
     return {'cleaned': True, 'clean_ok': True, 'flux_model': flux, 'clean_pixel': pixel}
 fits = []               # every fit asked for: (split, flux, east, north, free)
 fit_mode = ['good']     # what the stand-in for the visibility fit does: good, wanders or fails
@@ -122,10 +122,10 @@ def _field(lower, upper, joint):
     del fits[:]
     subbands = {'lower': lower, 'upper': upper}
     source = _img.find_source(_Ctx(), 'P1', subbands, joint)
-    for name, src in subbands.items():
-        pixel = _img.where_to_clean(src, source, name)
+    for name, split in subbands.items():
+        pixel = _img.where_to_clean(split, source, name)
         if pixel is not None:
-            src.update(_fake_clean(name, src, pixel))
+            split.update(_fake_clean(name, split, pixel))
     return subbands, source
 # both bands peak where the joint image does
 subbands, found = _field(_band('lower', 8.0, 0.0, 0.0, 4.9e9), _band('upper', 6.5, 0.0, 0.0, 7.6e9), _joint(10.0))

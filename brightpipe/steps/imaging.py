@@ -365,10 +365,10 @@ def common_grid(ctx, field, subbands):
     each of them and in the joint image. None when no subband will be imaged"""
     cell = None
     offgrid = {}
-    for subband, src in subbands.items():
-        if src.get('duplicate_of') or usable_antennas(src['ant_flagged']) < MIN_ANTENNAS:
+    for subband, split in subbands.items():
+        if split.get('duplicate_of') or usable_antennas(split['ant_flagged']) < MIN_ANTENNAS:
             continue
-        own, off = choose_cell(ctx.path(src['path']), ctx.path(layout.image_prefix(field, subband)))
+        own, off = choose_cell(ctx.path(split['path']), ctx.path(layout.image_prefix(field, subband)))
         offgrid[subband] = off          # at its own cell; a finer one loses no more
         if cell is None or own < cell:
             cell = own
@@ -377,7 +377,7 @@ def common_grid(ctx, field, subbands):
     return cell, offgrid
 
 
-def start_split(ctx, field, subband, src, grid=None):
+def start_split(ctx, field, subband, split, grid=None):
     """Dirty image of one split, its statistics recorded in the sources entry.
     The CASA images stay on disk for the cleans and finish_split. ``grid`` is
     what common_grid gave for the field; without it the split chooses its own
@@ -385,19 +385,19 @@ def start_split(ctx, field, subband, src, grid=None):
     skipped."""
     prefix_rel = layout.image_prefix(field, subband)
     prefix = ctx.path(prefix_rel)
-    vis = ctx.path(src['path'])
+    vis = ctx.path(split['path'])
     is_cal = not ctx.is_science(field)
-    n_ant = usable_antennas(src['ant_flagged'])
-    src['n_ant'] = n_ant
-    src.update(image_prefix=None, fits=None, residual=None, cutout_blc=None, png=None, skipped=None)
-    if src.get('duplicate_of'):
-        src['skipped'] = f'duplicate phase center of {src["duplicate_of"]}'
+    n_ant = usable_antennas(split['ant_flagged'])
+    split['n_ant'] = n_ant
+    split.update(image_prefix=None, fits=None, residual=None, cutout_blc=None, png=None, skipped=None)
+    if split.get('duplicate_of'):
+        split['skipped'] = f'duplicate phase center of {split["duplicate_of"]}'
     elif n_ant < MIN_ANTENNAS:
-        src['skipped'] = f'{n_ant} usable antennas, {MIN_ANTENNAS} needed'
+        split['skipped'] = f'{n_ant} usable antennas, {MIN_ANTENNAS} needed'
     clear_products(prefix)
     for key in MEASURED:            # nothing of an earlier image survives
-        src[key] = None
-    if src['skipped']:
+        split[key] = None
+    if split['skipped']:
         return None
 
     if grid is None:
@@ -408,30 +408,30 @@ def start_split(ctx, field, subband, src, grid=None):
         box = None
         imsize = CAL_IMSIZE
     else:
-        box = box_halfwidth(src['dec'])
+        box = box_halfwidth(split['dec'])
         imsize = int(ctools.synthesisutils().getOptimumSize(int(2000 * box / cell)))
     dirty = dirty_image(vis, field, prefix, cell, imsize)
     rms = dirty['rms']
     x, y = dirty['peak_pixel']
     center = imsize // 2
     east, north = -(x - center) * cell, (y - center) * cell
-    src.update(cell=cell, imsize=imsize, box_arcsec=box, offgrid_weight=offgrid,
+    split.update(cell=cell, imsize=imsize, box_arcsec=box, offgrid_weight=offgrid,
                beam=dirty['beam'], psf_sidelobe=dirty['psf_sidelobe'],
-               rms=rms, rms_ratio=rms / src['rms_natural'] if src.get('rms_natural') else None,
+               rms=rms, rms_ratio=rms / split['rms_natural'] if split.get('rms_natural') else None,
                peak=dirty['peak'], peak_snr=dirty['peak'] / rms, neg_peak_snr=-dirty['min'] / rms,
                peak_pixel=[x, y], peak_offset_mas=[round(east, 2), round(north, 2)],
                offset_mas=round(float(np.hypot(east, north)), 2), cleaned=False)
     return dirty
 
 
-def clean_split(ctx, field, subband, src, dirty, pixel):
+def clean_split(ctx, field, subband, split, dirty, pixel):
     """Clean one split around ``pixel``; what clean_source reports, and the pixel"""
     prefix = ctx.path(layout.image_prefix(field, subband))
     params = CLEAN if ctx.is_science(field) else CAL_CLEAN
     # the dirty rms is inflated by the source's own sidelobes and the
     # prediction can run high on a poorly weighted split: take the lower
-    rms_thermal = min(src.get('rms_natural') or src['rms'], src['rms'])
-    done = clean_source(ctx.path(src['path']), field, prefix, src['cell'], src['imsize'], dirty, pixel,
+    rms_thermal = min(split.get('rms_natural') or split['rms'], split['rms'])
+    done = clean_source(ctx.path(split['path']), field, prefix, split['cell'], split['imsize'], dirty, pixel,
                         params, rms_thermal)
     done['clean_pixel'] = [int(pixel[0]), int(pixel[1])]
     return done
@@ -463,16 +463,16 @@ def joint_image(ctx, field, subbands, dirty):
             'beam': made['beam'], 'psf_sidelobe': made['psf_sidelobe'], 'cell': cell, 'imsize': imsize}
 
 
-def read_band(ctx, field, name, src, pixel, offset_mas):
+def read_band(ctx, field, name, split, pixel, offset_mas):
     """What the dirty image of one subband has at ``pixel``: a measurement,
     with the fraction of the band's own brightest pixel that it is"""
-    if pixel == src['peak_pixel']:
-        value = src['peak']
+    if pixel == split['peak_pixel']:
+        value = split['peak']
     else:
         dirty = ctx.path(layout.image_prefix(field, name)) + '.residual'       # no clean yet: the dirty image
         value = pixel_value(dirty, pixel[0], pixel[1])
     return {'pixel': [int(pixel[0]), int(pixel[1])], 'offset_mas': offset_mas, 'peak': value,
-            'snr': value / src['rms'], 'own_fraction': value / src['peak']}
+            'snr': value / split['rms'], 'own_fraction': value / split['peak']}
 
 
 def find_source(ctx, field, subbands, joint):
@@ -487,10 +487,10 @@ def find_source(ctx, field, subbands, joint):
     'joint', 'home', 'bands': {band: measurement}}, or None when no band
     was imaged."""
     strongest = None
-    for name, src in subbands.items():
-        if not src or src.get('peak_snr') is None:
+    for name, split in subbands.items():
+        if not split or split.get('peak_snr') is None:
             continue
-        if strongest is None or src['peak_snr'] > subbands[strongest]['peak_snr']:
+        if strongest is None or split['peak_snr'] > subbands[strongest]['peak_snr']:
             strongest = name
     if strongest is None:
         return None
@@ -504,10 +504,10 @@ def find_source(ctx, field, subbands, joint):
         pixel, offset, snr = ref['peak_pixel'], ref['peak_offset_mas'], ref['peak_snr']
     bands = {}
     home = None
-    for name, src in subbands.items():
-        if not src or src.get('peak_snr') is None:
+    for name, split in subbands.items():
+        if not split or split.get('peak_snr') is None:
             continue
-        bands[name] = read_band(ctx, field, name, src, pixel, offset)
+        bands[name] = read_band(ctx, field, name, split, pixel, offset)
         if home is None or bands[name]['snr'] > bands[home]['snr']:
             home = name
     if via == 'band':
@@ -524,14 +524,14 @@ def counted(source, band):
     return band == source['home'] or seen['snr'] >= BAND_SNR
 
 
-def where_to_clean(src, source, subband):
+def where_to_clean(split, source, subband):
     """The pixel a science split is cleaned at, or None: the source's when
     the band counts toward a detection, else its own brightest when that
     reaches CLEAN_SNR (for its image)"""
     if source['snr'] >= DETECT_SNR and counted(source, subband):
         return source['bands'][subband]['pixel']
-    if src['peak_snr'] >= CLEAN_SNR:
-        return src['peak_pixel']
+    if split['peak_snr'] >= CLEAN_SNR:
+        return split['peak_pixel']
     return None
 
 
@@ -551,43 +551,43 @@ def finish_joint(ctx, field, source):
     ctasks.rmtables(tables)
 
 
-def finish_split(ctx, field, subband, src, dirty, source):
+def finish_split(ctx, field, subband, split, dirty, source):
     """Export the cutout of what was cleaned in one split and the quick-look
     PNG, both around the pixel it was cleaned at (its brightest pixel when
     it was not), and remove the CASA images"""
     prefix_rel = layout.image_prefix(field, subband)
     prefix = ctx.path(prefix_rel)
-    rms = src['rms']
-    x, y = src['peak_pixel']
-    if src['cleaned']:
-        x, y = src['clean_pixel']
+    rms = split['rms']
+    x, y = split['peak_pixel']
+    if split['cleaned']:
+        x, y = split['clean_pixel']
         # the whole box lives in the PNG and the numbers; FITS is a cutout
-        src['cutout_blc'] = export_cutout(f'{prefix}.image', f'{prefix}.fits', x, y)
+        split['cutout_blc'] = export_cutout(f'{prefix}.image', f'{prefix}.fits', x, y)
         export_cutout(f'{prefix}.residual', f'{prefix}_residual.fits', x, y)
-        src['fits'] = f'{prefix_rel}.fits'
-        src['residual'] = f'{prefix_rel}_residual.fits'
+        split['fits'] = f'{prefix_rel}.fits'
+        split['residual'] = f'{prefix_rel}_residual.fits'
     looks = ''
     if source is not None and subband in source['bands']:
         seen = source['bands'][subband]
-        if seen['pixel'] != src['peak_pixel']:
+        if seen['pixel'] != split['peak_pixel']:
             where = 'joint image' if source['via'] == 'joint' else f'{source["home"]} band'
             looks = f'; {seen["snr"]:.1f} sigma at the brightest pixel of the {where}'
 
-    state = 'cleaned' if src['cleaned'] else 'dirty'
-    if src['cleaned'] and not src['clean_ok']:
+    state = 'cleaned' if split['cleaned'] else 'dirty'
+    if split['cleaned'] and not split['clean_ok']:
         state = 'clean failed'
-    title = (f'{ctx.session_name} {field} {subband}: peak {src["peak"] * 1e3:.2f} mJy '
-             f'({src["peak_snr"]:.1f} sigma) at {src["offset_mas"]:.0f} mas{looks}; rms {rms * 1e6:.0f} uJy'
-             + (f' (predicted {src["rms_natural"] * 1e6:.0f})' if src.get('rms_natural') else '')
-             + f'; flagged {src["flagged"]:.0%}, {src["n_ant"]} antennas; {state}')
-    plots.image_quicklook(read_plane(f'{prefix}.image'), read_center(f'{prefix}.psf', 128), src['cell'],
-                          (x, y), f'{prefix}.png', beam=dirty['beam'], uv=uv_tracks(ctx.path(src['path'])), title=title)
-    src['png'] = f'{prefix_rel}.png'
-    src['image_prefix'] = prefix_rel
+    title = (f'{ctx.session_name} {field} {subband}: peak {split["peak"] * 1e3:.2f} mJy '
+             f'({split["peak_snr"]:.1f} sigma) at {split["offset_mas"]:.0f} mas{looks}; rms {rms * 1e6:.0f} uJy'
+             + (f' (predicted {split["rms_natural"] * 1e6:.0f})' if split.get('rms_natural') else '')
+             + f'; flagged {split["flagged"]:.0%}, {split["n_ant"]} antennas; {state}')
+    plots.image_quicklook(read_plane(f'{prefix}.image'), read_center(f'{prefix}.psf', 128), split['cell'],
+                          (x, y), f'{prefix}.png', beam=dirty['beam'], uv=uv_tracks(ctx.path(split['path'])), title=title)
+    split['png'] = f'{prefix_rel}.png'
+    split['image_prefix'] = prefix_rel
     tables = [f'{prefix}.{ext}' for ext in TCLEAN_EXTS if os.path.exists(f'{prefix}.{ext}')]
     ctasks.rmtables(tables)
-    return (f'{field}/{subband}: {src["imsize"]} px at {src["cell"]} mas, peak {src["peak"] * 1e3:.2f} mJy '
-            f'({src["peak_snr"]:.1f} sigma) at {src["offset_mas"]:.0f} mas{looks}, '
+    return (f'{field}/{subband}: {split["imsize"]} px at {split["cell"]} mas, peak {split["peak"] * 1e3:.2f} mJy '
+            f'({split["peak_snr"]:.1f} sigma) at {split["offset_mas"]:.0f} mas{looks}, '
             f'rms {rms * 1e6:.0f} uJy, {state}')
 
 
@@ -603,10 +603,10 @@ def run(ctx):
         if science:
             grid = common_grid(ctx, field, subbands)
         dirty = {}
-        for subband, src in subbands.items():
-            made = start_split(ctx, field, subband, src, grid)
+        for subband, split in subbands.items():
+            made = start_split(ctx, field, subband, split, grid)
             if made is None:
-                print(f'[imaging] {field}/{subband}: skipped, {src["skipped"]}')
+                print(f'[imaging] {field}/{subband}: skipped, {split["skipped"]}')
                 continue
             dirty[subband] = made
         source = None
@@ -615,13 +615,13 @@ def run(ctx):
             source = find_source(ctx, field, subbands, joint)       # on the dirty images, before any clean
             ctx.detections[field] = source
         for subband, made in dirty.items():
-            src = subbands[subband]
-            pixel = src['peak_pixel']                          # a calibrator is always cleaned, at its peak
+            split = subbands[subband]
+            pixel = split['peak_pixel']                          # a calibrator is always cleaned, at its peak
             if science:
-                pixel = where_to_clean(src, source, subband)
+                pixel = where_to_clean(split, source, subband)
             if pixel is not None:
-                src.update(clean_split(ctx, field, subband, src, made, pixel))
-            line = finish_split(ctx, field, subband, src, made, source)
+                split.update(clean_split(ctx, field, subband, split, made, pixel))
+            line = finish_split(ctx, field, subband, split, made, source)
             print(f'[imaging] {line}')
         if science and source is not None and source.get('joint'):
             joint = source['joint']
