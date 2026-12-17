@@ -12,11 +12,11 @@ import numpy as np
 NITER = 6   # iterations of the fit; on BB435A every fit had settled by the third
 
 
-def fit_point(vis, ra, dec, flux, east_mas, north_mas, free=True, workdir=None):
+def fit_point(vis, ra, dec, flux, east_mas, north_mas, workdir=None):
     """(flux in Jy, east in mas, north in mas) of a point source fitted to a
     split, starting from the given flux and offset from the phase center
-    (``ra``, ``dec`` in degrees). With free False the position is held. The
-    copy of the split is made in ``workdir``. None when the fit fails."""
+    (``ra``, ``dec`` in degrees), flux and position free. The copy of the
+    split is made in ``workdir``. None when the fit fails."""
     from casatasks import uvmodelfit
     from casatools import componentlist
     folder = tempfile.mkdtemp(prefix='uvfit_', dir=workdir)
@@ -25,7 +25,7 @@ def fit_point(vis, ra, dec, flux, east_mas, north_mas, free=True, workdir=None):
     try:
         shutil.copytree(vis, copy)
         uvmodelfit(vis=copy, niter=NITER, comptype='P', sourcepar=[flux, east_mas / 1e3, north_mas / 1e3],
-                   varypar=[True, free, free], outfile=fitted)
+                   varypar=[True, True, True], outfile=fitted)
         if not os.path.exists(fitted):
             return None
         cl = componentlist()

@@ -8,7 +8,7 @@ each detection term by term.
 
 import numpy as np
 
-from ..classes import DUAL, SINGLE, CANDIDATE, NONE, NO_DATA, FOUND
+from ..classes import DUAL, SINGLE, NONE, NO_DATA, FOUND
 from .. import schedule
 from .images import place_names
 from .style import mpl, class_fill, INK
@@ -313,8 +313,7 @@ def center_style(center, kind=None, faded=False, size=FOUND_PT):
     blue inside its Fermi ellipse, orange outside (and square, so the two
     differ in print too), gray under a cutoff (``faded``). A found source is
     large and carries its class in the fill: full for a Dual-Band Detection,
-    half for a Single-Band Detection, white for a Single-Band Candidate. A
-    center with nothing found is small: full when imaged, white when the
+    half for a Single-Band Detection. A center with nothing found is small: full when imaged, white when the
     data gave no image or its file is not in the data."""
     if kind is None:
         kind = center['class']
@@ -471,7 +470,7 @@ def fermi_sheet(panels, out, circle_arcmin, with_selected=False, title=None):
     fig, axes = plt.subplots(nrow, ncol, figsize=(3.3 * ncol, height), squeeze=False)
     for ax in axes.ravel():
         ax.set_axis_off()
-    count = {'inside': 0, 'outside': 0, 'far': 0, 'beside': 0, DUAL: 0, SINGLE: 0, CANDIDATE: 0}
+    count = {'inside': 0, 'outside': 0, 'far': 0, 'beside': 0, DUAL: 0, SINGLE: 0}
     to_name = []
     for ax, panel in zip(axes.ravel(), panels):
         ax.set_axis_on()

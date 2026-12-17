@@ -116,11 +116,10 @@ with tempfile.TemporaryDirectory() as tmp:
 from brightpipe.plots import shortlist as _pages
 def _mark(kind, inside=True, on_disk=True, **more):
     return _sky.center_style({'inside': inside, 'on_disk': on_disk, 'class': kind}, **more)
-full, half, hollow = _mark(_cat.DUAL), _mark(_cat.SINGLE), _mark(_cat.CANDIDATE)
+full, half = _mark(_cat.DUAL), _mark(_cat.SINGLE)
 check(full['mfc'] == _sky.INSIDE and 'fillstyle' not in full and half['fillstyle'] == 'left'
-      and half['markerfacecoloralt'] == 'white' and hollow['mfc'] == 'white' and hollow['mec'] == _sky.INSIDE
-      and full['ms'] == half['ms'] == hollow['ms'] == _sky.FOUND_PT,
-      'a found source carries its class in the fill of its marker: full, half, white')
+      and half['markerfacecoloralt'] == 'white' and full['ms'] == half['ms'] == _sky.FOUND_PT,
+      'a found source carries its class in the fill of its marker: full or half')
 check(_mark(_cat.DUAL, inside=False)['marker'] == 's' and _mark(_cat.DUAL, inside=False)['mfc'] == _sky.OUTSIDE
       and _mark(_cat.DUAL, faded=True)['mfc'] == _sky.FADED and _mark(_cat.SINGLE, faded=True)['mec'] == _sky.FADED,
       'the color says where a source lies: blue inside its ellipse, orange outside, gray under a cutoff')
@@ -136,7 +135,13 @@ check(_pages.flux_text({'upper_flux': 0.0032, 'upper_flux_err': None, 'upper_is_
       and _pages.flux_text({'lower_flux': 0.002, 'lower_flux_err': 0.0003, 'lower_is_limit': False}, 'lower') == 'lower: 2.00 ± 0.30 mJy'
       and _pages.index_text({'alpha': '-0.38', 'alpha_err': '', 'alpha_note': '<'}) == 'spectral index: at most -0.38',
       'the shortlist pages write a limit as a limit')
-long_note = 'upper: 3 usable antennas, 4 needed; ' + 'a part of the note that runs on well past the width beside the images'
+fitted = {'upper_flux': 0.0011, 'upper_flux_err': None, 'upper_is_limit': True, 'upper_fit_flux': 8e-4, 'upper_snr': 4.1,
+          'upper_fit_east_mas': 0.3, 'upper_fit_north_mas': 0.4}
+check(_pages.band_text(fitted, 'upper') == 'upper: under 1.10 mJy  (the fit gave 0.80 mJy, 4.1 sigma)'
+      and _pages.band_text(dict(fitted, upper_is_limit=False, upper_flux_err=2e-4), 'upper')
+      == 'upper: 1.10 ± 0.20 mJy  (fit 4.1 sigma, 0.5 mas from the ring)',
+      'a band line gives the flux or limit and what the fit gave')
+long_note = 'upper: 3 usable antennas, 4 needed; ' + 'a part of the note that runs on well past the width that is free beside the image of its source'
 wrapped = _pages.note_lines(long_note)
 longest = 0
 for line in wrapped:
@@ -180,8 +185,8 @@ check(_layout.plot('tsys', 'apriorical') == os.path.join('plots', '05_tsys.png')
 # --- one fill rule for the classes on every plot
 from brightpipe.plots import style as _style, images as _images
 check(_style.class_fill(_cat.DUAL, 'k') == {'mfc': 'k'} and _style.class_fill(_cat.SINGLE, 'k')['fillstyle'] == 'left'
-      and _style.class_fill(_cat.CANDIDATE, 'k') == {'mfc': 'white'} and _style.class_fill('none', 'k') is None,
-      'class_fill: full, half and white for the three found classes, nothing for the rest')
+      and _style.class_fill('none', 'k') is None,
+      'class_fill: full and half for the two found classes, nothing for the rest')
 check(_images.class_marker('none', 'k')['ms'] == _images.QUIET_MS and _images.class_marker(_cat.SINGLE, 'k')['ms'] == _images.FOUND_MS
       and sky.center_style({'inside': True, 'on_disk': True, 'class': _cat.SINGLE})['fillstyle'] == 'left',
       'the catalog scatter plots and the sky plots take the same fill; a field with nothing found is a small dot')

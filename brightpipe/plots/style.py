@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from ..classes import DUAL, SINGLE, CANDIDATE
+from ..classes import DUAL, SINGLE
 
 # Okabe-Ito: eight colorblind-safe hues, one per spw, assigned in fixed order
 SPW_COLORS = ['#0072B2', '#56B4E9', '#009E73', '#CC79A7',
@@ -23,14 +23,12 @@ CALIBRATOR = '#E69F00'     # a calibrator's scan or name among science ones
 
 def class_fill(kind, color):
     """How a marker's fill carries a class, the same on every plot: full for
-    a Dual-Band Detection, half for a Single-Band Detection, white for a
-    Single-Band Candidate. Marker keywords, or None for any other class."""
+    a Dual-Band Detection, half for a Single-Band Detection. Marker keywords,
+    or None for any other class."""
     if kind == DUAL:
         return {'mfc': color}
     if kind == SINGLE:
         return {'mfc': color, 'fillstyle': 'left', 'markerfacecoloralt': 'white'}
-    if kind == CANDIDATE:
-        return {'mfc': 'white'}
     return None
 
 
