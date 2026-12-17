@@ -1,17 +1,27 @@
-"""The classes the source of a science field can carry in the catalog (a field
-without one carries none or no data), in the order the detections sheet
-shows them. The thresholds are in steps/imaging.py and
-steps/catalog.py."""
+"""
+The two thresholds a source is held against and the classes that follow.
 
-DUAL = 'Dual-Band Detection'          # the threshold in the joint image, and both bands counted at its brightest pixel
-SINGLE = 'Single-Band Detection'      # the threshold in the joint image or in one band, one band counted, above the
-                                      # noise ceiling
-CANDIDATE = 'Single-Band Candidate'   # the same, not above the noise ceiling
-                                      # (the deepest negative pixel of the images with nothing found)
+Both thresholds are meant to be played with: change one, rerun the session
+with ``-f catalog`` (half a minute) and the shortlist after it. The imaging
+step measures and fits every field whatever they are, and the catalog
+carries the measured values (``joint_snr``, ``lower_snr``, ``upper_snr``),
+so a table made at a low threshold can also be filtered afterward. Only
+the cleaned pictures follow the thresholds of the imaging run: a source let
+in later is shown on its dirty image.
+"""
+
+DETECT_SNR = 6.0    # image plane: the brightest pixel of the joint image over its rms, for a field to
+                    # have a source (Seth, 2026-12-15)
+FIT_SNR = 5.0       # visibility plane: the flux uvmodelfit gives a band over the rms of the band's dirty
+                    # image, for the band to count (Seth, 2026-12-15). Fitted at the brightest joint pixel
+                    # of 62 empty fields of BB435A and BB435O the weaker band reaches 4.1 at most
+
+DUAL = 'Dual-Band Detection'          # a source in the joint image, and the fit of both bands counts
+SINGLE = 'Single-Band Detection'      # a source with one band that counts, or with data in one band only
 NONE = 'none'                         # imaged, nothing at the threshold
 NO_DATA = 'no data'                   # no subband had the antennas to be imaged
-FOUND = (DUAL, SINGLE, CANDIDATE)
-ORDER = (DUAL, SINGLE, CANDIDATE, NONE, NO_DATA)
+FOUND = (DUAL, SINGLE)
+ORDER = (DUAL, SINGLE, NONE, NO_DATA)
 
 
 def better(a, b):

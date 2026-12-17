@@ -1,6 +1,6 @@
 """The shortlist PDF: an overview of every scored source against the cutoff,
 then a page per Fermi source with a map of its ellipse and phase centers over
-the subband images of each of its sources that passed."""
+the joint image of each of its sources that passed."""
 
 import textwrap
 
@@ -15,16 +15,16 @@ from ..classes import FOUND, NONE, NO_DATA
 PAGE_IN = (8.5, 11.0)     # every page, inches
 MARGIN_IN = 0.6
 MAP_IN = 3.7              # side of the map on a Fermi source's page
-IMAGE_IN = 1.85           # side of a subband image
-ROW_IN = 2.5              # a source's row: its band lines, its images and the gap under them
+IMAGE_IN = 2.0            # side of a source's image
+ROW_IN = 2.5              # a source's row: the lines over its image, the image and the gap under it
 ROWS_WITH_MAP = 2         # sources under the map; more go on pages of ROWS_PER_PAGE
 ROWS_PER_PAGE = 3
 LIST_FIRST = 18           # lines of the list on the overview page, and on each page after it
 LIST_MORE = 50
 LINE_IN = 0.17            # one line of the list
-NOTE_CHARS = 52           # a source's note is wrapped to this many characters, the width beside its images
-NOTE_LINES = 4            # and cut to this many lines, the room over the next source
-IMAGE_NOTE = 'On an image: cyan ring, the peak counted in the band; white, the beam.'
+NOTE_CHARS = 80           # a source's note is wrapped to this many characters, the width beside its image
+NOTE_LINES = 3            # and cut to this many lines, the room over the next source
+IMAGE_NOTE = 'On an image: cyan ring, the source, the brightest pixel of the joint image; white, the beam.'
 
 
 def axes_at(fig, left, top, width, height):
@@ -71,17 +71,25 @@ def flux_text(row, band):
         return f'{band}: no flux'
     if row[f'{band}_is_limit'] in (True, 'True'):
         return f'{band}: under {flux * 1e3:.2f} mJy'
-    if row.get(f'{band}_is_lower_limit') in (True, 'True'):
-        return f'{band}: at least {flux * 1e3:.2f} mJy'
     if err is None:
         return f'{band}: {flux * 1e3:.2f} mJy'
     return f'{band}: {flux * 1e3:.2f} ± {err * 1e3:.2f} mJy'
 
 
+def band_text(row, band):
+    """A band's flux and what its fit gave"""
+    text = flux_text(row, band)
+    snr = number(row[f'{band}_snr'])
+    if snr is None:
+        return text
+    moved = np.hypot(number(row[f'{band}_fit_east_mas']), number(row[f'{band}_fit_north_mas']))
+    if row[f'{band}_is_limit'] in (True, 'True'):
+        return text + f"  (the fit gave {number(row[f'{band}_fit_flux']) * 1e3:.2f} mJy, {snr:.1f} sigma)"
+    return text + f'  (fit {snr:.1f} sigma, {moved:.1f} mas from the ring)'
+
+
 def index_text(row):
     alpha, err = number(row['alpha']), number(row['alpha_err'])
-    if alpha is None and row['alpha_note'] == 'withheld':
-        return 'spectral index: withheld, a band is a lower limit'
     if alpha is None:
         return 'spectral index: none, one band has no flux'
     if row['alpha_note'] == '<':
@@ -105,7 +113,7 @@ def beam_text(row):
 
 
 def note_lines(note):
-    """A catalog note as lines that fit beside the images: each of its parts
+    """A catalog note as lines that fit beside the image: each of its parts
     starts a line, a long part is wrapped, and past NOTE_LINES it is cut"""
     lines = []
     for part in note.split('; '):
@@ -117,7 +125,7 @@ def note_lines(note):
 
 
 def source_row(fig, top, item):
-    """One source: its subband images side by side, its numbers beside them.
+    """One source: its joint image, its numbers beside it.
     ``item`` = {'row': its line of the shortlist, 'sheet': its block as
     ``detections_sheet`` takes one}."""
     row, sheet = item['row'], item['sheet']
@@ -133,7 +141,8 @@ def source_row(fig, top, item):
     ra, dec = number(row['ra']), number(row['dec'])
     if ra is not None:
         lines.append(f'ICRS {sexagesimal(ra, dec)}')
-    lines.append(f"{flux_text(row, 'lower')};  {flux_text(row, 'upper')}")
+    lines.append(band_text(row, 'lower'))
+    lines.append(band_text(row, 'upper'))
     lines.append(index_text(row) + beam_text(row))
     lines.append(f"{row['sep_arcmin']:.2f} arcmin from the Fermi position: n = {row['n']:.2f} position errors")
     # the position term is the numerator of the ratio printed under these lines

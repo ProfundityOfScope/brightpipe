@@ -1,6 +1,6 @@
 """
 Fermi association of a session's candidates: for each field with a detection
-or candidate the nearest 4FGL source, the offset n in units of its position
+the nearest 4FGL source, the offset n in units of its position
 error, and a likelihood ratio of the 2LAC form (Ackermann et al. 2011, eq. 2):
 
     LR = exp(-n^2 / 2) / (rho(>S) * A95)
@@ -88,7 +88,7 @@ SKIP_ARCSEC = 15.0      # and skipped a source this close to one that already ha
 SAME_ARCSEC = 2.0       # a selected source and a phase center this close are the same source
 # The two tables the association writes into catalog/, each column as (name, type, unit, what it holds)
 
-# associations.ecsv: a row per field with a detection or candidate, scored against its nearest Fermi source
+# associations.ecsv: a row per field with a detection, scored against its nearest Fermi source
 ASSOCIATION_TABLE = [
     ('field', str, None, 'phase center'),
     ('candidate_id', str, None, 'as in catalog_fields.ecsv'),
@@ -180,8 +180,7 @@ def ratio_flux(field):
 
 
 def associate(fields_csv, fermi_path):
-    """One row per field with a detection or candidate, with its nearest
-    4FGL source"""
+    """One row per field with a detection, with its nearest 4FGL source"""
     from astropy.table import Table
     from astropy.coordinates import SkyCoord
     fermi = Table.read(fermi_path, hdu=1)
@@ -198,8 +197,6 @@ def associate(fields_csv, fermi_path):
         snrs = []
         for band in ('lower', 'upper'):
             snr = number(field[f'{band}_snr'])
-            if snr is None:               # a band that does not count has only its dirty-image number
-                snr = number(field[f'{band}_detect_snr'])
             if snr is not None:
                 snrs.append(snr)
         flux, flux_from = ratio_flux(field)

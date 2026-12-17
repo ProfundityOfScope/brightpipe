@@ -1,7 +1,6 @@
 """Plots of the images: the per-split quicklook and the catalog step's
 detections sheet, band offsets, peak positions, rms check and peak histograms."""
 
-import textwrap
 
 import numpy as np
 
@@ -111,8 +110,7 @@ def image_quicklook(image, psf, cell_mas, peak_xy, out, beam=None, uv=None, titl
 
 HIST_REACH = 2.0          # the peak histogram's axis ends at this times its noise scale
 PANEL_IN = 1.4            # side of a detections-sheet panel, inches
-LEGEND_CHARS = 80         # the detections sheet wraps a legend entry to this many characters, its width
-FIELDS_PER_ROW = 2        # fields side by side on the detections sheet, which keeps it under style.PRINT_WIDTH_IN
+FIELDS_PER_ROW = 4        # fields side by side on the detections sheet, which keeps it under style.PRINT_WIDTH_IN
 SCALE_BARS = (1, 2, 5, 10, 20, 50, 100, 200, 500)    # mas; the longest under half a panel's half-width is drawn
 
 
@@ -127,14 +125,11 @@ def scale_bar(ax, half):
     ax.text(x0 + length / 2, y0 + 0.05 * half, f'{length} mas', color='white', fontsize=TEXT_FLOOR_PT, ha='center', va='bottom')
 
 
-MATCH_GREEN = '#7CFC00'     # the match ellipse on an image panel
-
-
 def detection_panel(ax, row, band):
-    """One subband of one source: the image around the source's position, the
-    ring on the peak counted in this band, the beam and a scale bar. ``row`` and ``band`` are as ``detections_sheet`` takes them."""
+    """One image of one source: the sky around its position, a ring on the
+    source, the beam and a scale bar. ``row`` and ``band`` are as
+    ``detections_sheet`` takes them."""
     from astropy.io import fits as pyfits
-    from matplotlib.patches import Ellipse
     half = row['half']
     east0, north0 = row['center']
     ax.grid(False)
@@ -167,30 +162,24 @@ def detection_panel(ax, row, band):
     ax.set_ylim(-half, half)
     if band.get('peak'):
         ax.plot(band['peak'][0] - east0, band['peak'][1] - north0, 'o', mfc='none', mec='cyan', ms=10, mew=0.8)
-    if row.get('tolerance'):
-        along, across, pa = row['tolerance']
-        ax.add_patch(Ellipse((0, 0), width=2 * along, height=2 * across, angle=90 - pa,
-                             fill=False, ec=MATCH_GREEN, lw=0.9))
     if band.get('beam'):
         ax.add_patch(beam_patch(band['beam'], (0.78 * half, -0.78 * half), 'white'))
     scale_bar(ax, half)
 
 
-def detections_sheet(rows, out, classes, title=None, match=None):
-    """One block per field with a detection or candidate: the panels of its
-    subbands touching, centered on the same sky position at the same scale,
-    so the peaks of the subbands can be compared. ``rows`` = [{'field',
+def detections_sheet(rows, out, classes, title=None):
+    """One block per field with a detection: its images (the joint one alone,
+    as the catalog step gives them) touching, centered on the same sky
+    position at the same scale. ``rows`` = [{'field',
     'class', 'center' (mas east, north of the phase center), 'half' (mas),
-    'tolerance' (the match ellipse: semi-axes along and across the beam in
-    mas, and its PA), 'bands': [{'label' (two short lines over the panel),
+    'bands': [{'label' (two short lines over the panel),
     'blank' (what a panel without a FITS says), 'fits', 'cell', 'origin'
     (pixel of the phase center in the FITS), 'peak' (mas east, north of the
     phase center), 'beam'}]}]. ``classes`` is the order of the classes: each
     starts on a new line under a rule with its name and count. The panels
     have no axes: north is up, east is left, and a bar gives the scale. The
-    peak counted in each band is ringed (a band with ``peak`` None has no
-    ring). ``match`` names the ellipse in the legend. Every panel is
-    placed in inches, so the sheet grows with the fields and never stretches."""
+    source is ringed (``peak`` None draws no ring). Every panel is placed in
+    inches, so the sheet grows with the fields and never stretches."""
     if not rows:
         return None
     plt = mpl()
@@ -244,10 +233,8 @@ def detections_sheet(rows, out, classes, title=None, match=None):
         for j, band in enumerate(row['bands']):
             ax = fig.add_axes([(x0 + j * PANEL_IN) / width, y0 / height, PANEL_IN / width, PANEL_IN / height])
             detection_panel(ax, row, band)
-    handles = [Line2D([], [], marker='o', ls='', mfc='none', mec='c', ms=8, label='the peak counted in each band'),
+    handles = [Line2D([], [], marker='o', ls='', mfc='none', mec='c', ms=8, label='the source'),
                Line2D([], [], color='0.3', lw=1.0, label='beam, lower left; north up, east left')]
-    if match:
-        handles.insert(0, Line2D([], [], color=MATCH_GREEN, lw=1.2, label=textwrap.fill(match, LEGEND_CHARS)))
     fig.legend(handles=handles, loc='lower left', bbox_to_anchor=(left / width, 0.08 / height), ncol=1, frameon=False,
                fontsize=7.5)
     fig.suptitle(title or 'Detections', fontsize=10, y=1 - 0.2 / height)
@@ -487,10 +474,10 @@ def rms_check(points, out, title=None):
     return out
 
 
-def snr_hist(pos, neg, out, clean_snr, detect_snr, title=None):
+def snr_hist(pos, neg, out, detect_snr, title=None):
     """Histograms of the brightest and the most negative pixel (sign flipped)
-    of every science image in units of its rms, with the two thresholds. The
-    axis ends at HIST_REACH times the larger of the detection threshold and
+    of the joint image of every field in units of its rms, with the detection
+    threshold. The axis ends at HIST_REACH times the larger of the detection threshold and
     the deepest negative peak, so a few bright sources do not squeeze the
     noise out of view; brighter images are counted in the last bin."""
     if not pos:
@@ -511,12 +498,9 @@ def snr_hist(pos, neg, out, clean_snr, detect_snr, title=None):
     ax.hist(neg, bins=bins, histtype='stepfilled', color='0.78', ec='0.5', lw=0.8,
             label='most negative pixel, sign flipped')
     ax.hist(np.minimum(pos, last - 0.01), bins=bins, histtype='step', lw=1.6, color=INK, label=label)
-    drop = 0                                  # each label a line lower, so close thresholds stay readable
-    for value, name in ((clean_snr, 'cleaned from'), (detect_snr, 'detected from')):
-        ax.axvline(value, color='#1a1a1a', lw=0.8, ls='--', alpha=0.6)
-        ax.annotate(f'{name} {value:g}', (value, 1), xytext=(3, -drop), textcoords='offset points',
-                    xycoords=('data', 'axes fraction'), fontsize=7, va='top')
-        drop += 10
+    ax.axvline(detect_snr, color='#1a1a1a', lw=0.8, ls='--', alpha=0.6)
+    ax.annotate(f'detected from {detect_snr:g}', (detect_snr, 1), xytext=(3, 0), textcoords='offset points',
+                xycoords=('data', 'axes fraction'), fontsize=7, va='top')
     ax.set_xlabel('peak / robust rms')
     ax.set_ylabel('images')
     ax.legend(frameon=False, fontsize=8, loc='upper right')

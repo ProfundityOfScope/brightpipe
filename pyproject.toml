@@ -19,7 +19,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# PyBDSF: the catalog step fits components with it when it is installed
+# PyBDSF: the catalog step lists the components of each cleaned image with it when it is installed
 fit = ["bdsf"]
 
 [tool.setuptools.packages.find]

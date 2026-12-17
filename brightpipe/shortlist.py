@@ -8,7 +8,7 @@ Every session folder there that has its catalog is read, and the tables and
 the PDF are written beside them. Run anywhere else it says so and stops;
 ``--out <dir>`` and session folders named after the cutoff override both.
 
-Every source with a detection or candidate, in every session, is scored
+Every detection, in every session, is scored
 against the Fermi catalog as the ``association`` step scores it; those whose
 likelihood ratio reaches the cutoff make the shortlist. The cutoff has to be
 given: none is built in. Written:
@@ -18,7 +18,7 @@ given: none is built in. Written:
                            above, under the same columns
     shortlist.pdf          an overview, then a page per Fermi source: a map of
                            its ellipse and phase centers, and under it the
-                           subband images of each of its sources that passed
+                           joint image of each of its sources that passed
 
 The tables, the list in the PDF and its pages are ordered by Fermi source
 name, which runs with right ascension; the sources of one Fermi source
@@ -44,16 +44,16 @@ import os
 import json
 import argparse
 
-from . import association, layout, plots, provenance, schedule, tables
+from . import association, catalog_columns, layout, plots, provenance, schedule, tables
 from .classes import FOUND, better
 from .context import PipelineContext
 
 # what a row takes from the session's catalog_fields.ecsv, and from its score
-FIELD_COLUMNS = ['pointing', 'vlass', 'off_axis_arcmin', 'ra', 'dec',
-                 'lower_pb', 'lower_detect_snr', 'lower_snr', 'lower_flux', 'lower_flux_err', 'lower_is_limit',
-                 'lower_is_lower_limit',
-                 'upper_pb', 'upper_detect_snr', 'upper_snr', 'upper_flux', 'upper_flux_err', 'upper_is_limit',
-                 'upper_is_lower_limit',
+FIELD_COLUMNS = ['pointing', 'vlass', 'off_axis_arcmin', 'ra', 'dec', 'found_in', 'joint_snr',
+                 'lower_pb', 'lower_fit_flux', 'lower_snr', 'lower_fit_east_mas', 'lower_fit_north_mas',
+                 'lower_flux', 'lower_flux_err', 'lower_is_limit',
+                 'upper_pb', 'upper_fit_flux', 'upper_snr', 'upper_fit_east_mas', 'upper_fit_north_mas',
+                 'upper_flux', 'upper_flux_err', 'upper_is_limit',
                  'alpha', 'alpha_err', 'alpha_note', 'note']
 SCORE_COLUMNS = ['sep_arcmin', 'n', 'inside95', 'flux_mjy', 'flux_from', 'snr', 'position_term', 'area95_arcmin2',
                  'density_deg2', 'expected_chance', 'lr', 'lr_disk']
@@ -130,10 +130,8 @@ def read_session(session_dir, fermi_path, selected_path):
     if ctx.detections is None:
         raise RuntimeError(f'{code}: no detections on record; rerun the session from imaging')
     for record in ctx.detections.values():
-        if isinstance(record, list) or (record is not None and 'via' not in record):
-            # until 2026-12-09 a field could hold two sources; until 2026-12-11 its source came from one band
-            raise RuntimeError(f'{code}: imaged before the joint image decided its source; '
-                               'rerun the session from imaging')
+        if record is not None and 'fit' not in record:
+            raise RuntimeError(f'{code}: imaged by an earlier version of brightpipe; rerun the session from imaging')
     fields_csv = os.path.join(session_dir, layout.CATALOG, 'catalog_fields.ecsv')
     by_field = {}
     found = 0
@@ -294,11 +292,10 @@ def center_of(panel, row):
 
 
 def image_block(ctx, row):
-    """A source's block of subband images, as the detections sheet draws
-    one; a band whose FITS is no longer on disk says so"""
+    """A source's joint image, as the detections sheet draws it; one whose
+    FITS is no longer on disk says so"""
     from .steps import catalog           # here: the step needs CASA's Python
-    sheet = catalog.sheet_row(ctx, ctx.sources[row['field']], ctx.detections[row['field']],
-                              row['field'], row['class'])
+    sheet = catalog.sheet_row(ctx, ctx.detections[row['field']], row['field'], row['class'])
     for band in sheet['bands']:
         if band.get('fits') and not os.path.exists(band['fits']):
             del band['fits']
@@ -309,9 +306,8 @@ def image_block(ctx, row):
 def table_columns():
     """The description of the two tables: each column of COLUMNS as the
     session's tables describe it, or as OWN_TABLE does"""
-    from .steps import catalog           # here: the step needs CASA's Python
     described = {}
-    for column in association.ASSOCIATION_TABLE + catalog.FIELD_TABLE + OWN_TABLE:
+    for column in association.ASSOCIATION_TABLE + catalog_columns.FIELD_TABLE + OWN_TABLE:
         described[column[0]] = column
     columns = []
     for name in COLUMNS:
@@ -348,7 +344,6 @@ def run(out_dir, session_dirs, cutoff, fermi_path, selected_path=None, left_out=
     passing = [row for row in rows if row['passes']]
 
     ctx_of = {}
-    ceilings = []
     read = []
     for session in sessions:
         ctx_of[session['code']] = session['ctx']
@@ -361,15 +356,9 @@ def run(out_dir, session_dirs, cutoff, fermi_path, selected_path=None, left_out=
                 session['passing'] += 1
         line = (f"{session['fields']} science fields, {session['found']} sources found, "
                 f"{session['scored']} scored, {session['passing']} at LR {cutoff:g} or more")
-        ceiling = session['ctx'].noise_ceiling
-        if ceiling:
-            ceilings.append(ceiling['snr'])
-            line += f"; noise ceiling measured {ceiling['snr']} sigma, {ceiling['in_use']} in use"
         read.append((session['code'], line))
     for text in session_lines(read, left_out):
         print(text)
-    if len(ceilings) > 1:
-        print(f'noise ceiling over these sessions: {max(ceilings)} sigma')
     codes = {}
     for session in sessions:
         codes[session['code']] = provenance.session_code(session['ctx'])
