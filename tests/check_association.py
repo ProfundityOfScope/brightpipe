@@ -32,8 +32,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 'lower_freq_hz': 4.0e9, 'upper_freq_hz': 8.0e9, 'lower_flux': lower[0], 'lower_flux_err': lower[1],
                 'lower_is_limit': False if lower[0] else None,
                 'upper_flux': upper[0], 'upper_flux_err': '' if upper[1] == 'limit' else upper[1],
-                'upper_is_limit': (upper[1] == 'limit') if upper[0] else None, 'lower_snr': snr, 'upper_snr': '',
-                'lower_detect_snr': 30.0, 'upper_detect_snr': ''}
+                'upper_is_limit': (upper[1] == 'limit') if upper[0] else None, 'lower_snr': snr, 'upper_snr': ''}
     rows = [_scored_field('P173P00', _cat.SINGLE, 205.5, lower=(3e-3, 1e-4), snr=31.0),
             _scored_field('P173P01', 'none', 205.6)]
     half = 2.0 ** _assoc.ASSUMED_ALPHA       # the lower flux carried over the octave of this table
@@ -53,7 +52,7 @@ with tempfile.TemporaryDirectory() as tmp:
           'a table goes to ECSV and back: every column of its description, numbers as numbers, '
           'a blank as None among numbers and as an empty text among text')
     header = open(fields_path).read().split('session,field')[0]
-    check('name: lower_flux, unit: Jy' in header and 'name: lower_peak, unit: Jy / beam' in header
+    check('name: lower_flux, unit: Jy' in header and 'name: lower_rms, unit: Jy / beam' in header
           and 'robust rms of the dirty image' in header,
           'the header of a table carries the unit of each column and the line on what it holds')
     t = _Table({'Source_Name': ['4FGL J1342.0+1043'], 'RAJ2000': [205.52], 'DEJ2000': [10.72],

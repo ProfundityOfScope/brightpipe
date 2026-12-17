@@ -38,7 +38,7 @@ BB435O/
   plots/     <nn>_<plot>.png, numbered by the step that makes each
   logs/      one CASA log per run
   splits/    <field>_<subband>.ms
-  images/    a png for every split, FITS cutouts for the cleaned ones and for the joint image of a detection
+  images/    a png for every split, a FITS cutout of the joint image of every field, and of the bands of a detection
   catalog/   catalog_fields (a row per field), catalog (a row per split), calibrators, associations,
              selection (ECSV: units and column descriptions in each header) and imaging_summary.txt
 ```
@@ -60,7 +60,7 @@ the first run; `brightpipe/config.py` documents its keys.
 | `globalfringefit` | fringe fit on every calibrator scan, per subband, applied with linear interpolation in time |
 | `bandpass` | bandpass on the amplitude calibrators, edge flags, ACSCL |
 | `applysplit` | applycal, light rflag, one split per field and subband |
-| `imaging` | dirty image of each band and of both together; one source per field, at the peak of the joint image; `uvmodelfit` for the flux of each band that counts; boxed clean |
+| `imaging` | dirty image of both bands together; its brightest pixel is the source of the field; `uvmodelfit` there for the flux in each band; a boxed clean of what was detected, for the pictures |
 | `catalog` | one row per field with its class, fluxes and spectral index, from imaging's records; summary plots |
 | `association` | likelihood ratio of each detection against its Fermi source; every phase center against its ellipse |
 
@@ -74,18 +74,36 @@ and the CASA task behind it. `<band>` is `lower` or `upper`.
 
 | column | function | CASA task |
 |---|---|---|
-| `ra`, `dec`, `offset_mas` | `imaging.joint_image`, `imaging.find_source` | `tclean` (niter=0) on both splits together, `imstat` for the brightest pixel |
+| `ra`, `dec`, `offset_mas` | `imaging.joint_image` | `tclean` (niter=0) on both splits together, `imstat` for the brightest pixel, the image's own coordinates for its RA and Dec |
 | `joint_snr`, `joint_rms` | `imaging.joint_image` | the same image, `imstat` |
-| `<band>_rms`, `<band>_peak`, `<band>_detect_snr` | `imaging.dirty_image`, `imaging.read_band` | `tclean` (niter=0) on the band's split, `imstat`; the pixel of the source read from that image |
-| `class`, `home`, `found_in` | `catalog.classify`, `imaging.counted` | none: thresholds on the numbers above |
-| `<band>_flux`, `<band>_fit_east_mas`, `<band>_fit_north_mas` | `imaging.fit_band`, `uvfit.fit_point` | `uvmodelfit` (point source, flux and position free), read back from its component list |
-| `<band>_flux_err` | `catalog.band_flux`, `catalog.beam_corrected` | none: the dirty-image rms and the primary-beam error |
-| `<band>_snr` | `imaging.clean_source`, `catalog.band_snr` | `tclean` (boxed clean), `imstat` on the residual |
+| `<band>_rms` | `imaging.dirty_image` | `tclean` (niter=0) on the split of the band, `imstat` |
+| `<band>_fit_flux`, `<band>_fit_east_mas`, `<band>_fit_north_mas` | `imaging.fit_bands`, `uvfit.fit_point` | `uvmodelfit` (point source, flux and position free), read back from its component list |
+| `<band>_snr` | `catalog.fit_snr` | none: `<band>_fit_flux` over `<band>_rms` |
+| `class`, `<band>_is_limit` | `catalog.classify`, `catalog.bands_that_count` | none: the two thresholds below |
+| `<band>_flux`, `<band>_flux_err` | `catalog.band_cells`, `catalog.beam_corrected` | none: the fit, or the limit, over the primary beam |
 | `<band>_pb` | `primarybeam.pb_gain` | none: Airy pattern of a 25 m dish |
 | `alpha`, `alpha_err` | `catalog.spectral_index` | none: from the two fluxes |
 
-The thresholds are named constants at the top of `brightpipe/steps/imaging.py`
-and `brightpipe/steps/catalog.py`, each with a comment on where it came from.
+### The two thresholds
+
+Both are at the top of `brightpipe/classes.py`:
+
+- `DETECT_SNR` (6): the brightest pixel of the joint image over its rms, for a
+  field to have a source. A field with data in one band only is decided on the
+  image of that band.
+- `FIT_SNR` (5): the fitted flux of a band over the rms of that band, for the
+  band to count. Two bands that count make a Dual-Band Detection, anything else
+  with a source is a Single-Band Detection.
+
+Change one and rerun with `-f catalog`, which takes half a minute: every field
+is fitted whatever the thresholds are. `joint_snr`, `lower_snr` and `upper_snr`
+are in the table for every imaged field, so a catalog made at a low threshold
+can also be filtered afterward. A band that does not count keeps its fit in
+`<band>_fit_flux`; its `<band>_flux` is then an upper limit, and `alpha` a limit
+too.
+
+Every image has 0.3 mas pixels (`imaging.CELL_MAS`), three across the finest
+fringe the VLBA can give at these frequencies.
 
 The association uses the 4FGL-DR3 positions and ellipses packaged in
 `brightpipe/data/`; `fermi_catalog` in `config.json` names another release.
