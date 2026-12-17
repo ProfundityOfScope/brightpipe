@@ -22,6 +22,14 @@ def names(columns):
     return found
 
 
+def row(column_names, base, **values):
+    """A row with every column present, unset ones None"""
+    made = dict.fromkeys(column_names)
+    made.update(base)
+    made.update(values)
+    return made
+
+
 def build(columns, rows):
     """An astropy table of ``rows`` (dicts) with the columns of a table
     description; a value of None or '' is a blank cell"""

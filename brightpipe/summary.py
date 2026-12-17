@@ -10,7 +10,7 @@ import glob
 import statistics
 
 from . import layout, provenance, tables
-from .classes import FOUND
+from .classes import DETECT_SNR, FIT_SNR, FOUND
 from .config import ALL_STEPS
 
 def write(ctx):
@@ -183,8 +183,6 @@ def splits(ctx):
 
 
 def images(ctx):
-    from .steps.imaging import CLEAN_SNR
-    from .steps.catalog import DETECT_SNR as detect
     sci = [(f, s, e) for f, s, e in _science(ctx) if e.get('peak_snr') is not None or e.get('skipped')]
     if not sci:
         return ['## Images', 'not yet']
@@ -192,16 +190,12 @@ def images(ctx):
     skipped = [(f, s, e) for f, s, e in sci if e.get('skipped')]
     lines = ['## Images', f'- {len(imaged)} science splits imaged, {len(skipped)} skipped'
              + (': ' + ', '.join(f"{f} {s} ({e['skipped']})" for f, s, e in skipped) if skipped else '')]
-    pos = [e['peak_snr'] for f, s, e in imaged]
-    neg = [e['neg_peak_snr'] for f, s, e in imaged]
-    lines.append(f"- peaks at or above {detect:.0f} sigma: {sum(v >= detect for v in pos)} positive, "
-                 f"{sum(v >= detect for v in neg)} negative; between {CLEAN_SNR:.0f} and {detect:.0f}: "
-                 f"{sum(CLEAN_SNR <= v < detect for v in pos)} positive, {sum(CLEAN_SNR <= v < detect for v in neg)} negative")
-    for f, s, e in imaged:
-        if e['peak_snr'] >= detect:
-            lines.append(f"  - {f} {s}: {e['peak'] * 1e3:.2f} mJy at {e['peak_snr']:.1f} sigma, "
-                         f"{e['offset_mas']:.0f} mas from the phase center"
-                         + ('' if e.get('clean_ok', True) else ' (clean failed)'))
+    joint = []
+    for field, source in (ctx.detections or {}).items():
+        if isinstance(source, dict) and 'fit' in source:
+            joint.append(source)
+    lines.append(f"- joint images at or above {DETECT_SNR:g} sigma: {sum(d['snr'] >= DETECT_SNR for d in joint)} of {len(joint)} "
+                 f"by their brightest pixel, {sum(d['neg_snr'] >= DETECT_SNR for d in joint)} by their most negative")
     ratios = [e['rms_ratio'] for f, s, e in imaged if e.get('rms_ratio')]
     if ratios:
         lines.append(f'- measured over predicted rms: median {_median(ratios):.2f}')
@@ -211,6 +205,10 @@ def images(ctx):
         dr = _median([e['flux_model'] / e['resid_rms'] for e in cals])
         lines.append(f'- calibrator images: {len(cals)}, median dynamic range {dr:.0f}')
     return lines
+
+
+def _or_dash(value):
+    return '-' if value is None else value
 
 
 def catalog(ctx):
@@ -226,18 +224,10 @@ def catalog(ctx):
     lines = ['## Catalog', '- fields by class: '
              + ', '.join(f'{n} {c}' for c, n in sorted(classes.items()))]
     for row in detections:
-        lines.append(f"  - {row['field']} ({row['class']}): lower {row['lower_snr'] or row['lower_detect_snr'] or '-'} sigma, "
-                     f"upper {row['upper_snr'] or row['upper_detect_snr'] or '-'} sigma, offset {row['offset_mas'] or '-'} mas, "
-                     f"alpha {row['alpha'] or '-'}")
-    ceiling = ctx.noise_ceiling
-    if ceiling:
-        lines.append(f"- noise ceiling in use {ceiling['in_use']} sigma; this session measures {ceiling['snr']} "
-                     f"({ceiling['field']} {ceiling['subband']}, deepest negative of {ceiling['images']} images "
-                     f"of fields with nothing found)")
-        if ceiling.get('joint'):
-            joint = ceiling['joint']
-            lines.append(f"- the joint images of the same fields measure {joint['snr']} "
-                         f"({joint['field']}, {joint['images']} images)")
+        lines.append(f"  - {row['field']} ({row['class']}): {row['found_in']} image {row['joint_snr']} sigma, "
+                     f"fits: lower {_or_dash(row['lower_snr'])}, upper {_or_dash(row['upper_snr'])} sigma "
+                     f"({FIT_SNR:g} to count); offset {row['offset_mas']} mas, "
+                     f"alpha {row['alpha_note']}{_or_dash(row['alpha'])}")
     return lines
 
 
