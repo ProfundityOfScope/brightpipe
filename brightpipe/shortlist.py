@@ -18,7 +18,8 @@ given: none is built in. Written:
                            above, under the same columns
     shortlist.pdf          an overview, then a page per Fermi source: a map of
                            its ellipse and phase centers, and under it the
-                           joint image of each of its sources that passed
+                           joint image and the uv coverage of each of its
+                           sources that passed
 
 The tables, the list in the PDF and its pages are ordered by Fermi source
 name, which runs with right ascension; the sources of one Fermi source
@@ -36,7 +37,9 @@ and field with the highest SNR stay, the others name that one in
 shown.
 
 Each session needs its catalog/ from a completed catalog step, state.json,
-reports/splits.json, images/ and the key file in input/. Runs under CASA's
+reports/splits.json, images/ and the key file in input/. The uv coverage
+comes from the points imaging saves in images/, or from splits/ where a
+session was imaged before it saved them. Runs under CASA's
 Python, like the pipeline.
 """
 
@@ -303,6 +306,27 @@ def image_block(ctx, row):
     return sheet
 
 
+def uv_block(ctx, row):
+    """A source's uv coverage for its page, {subband: (u, v)} in
+    megawavelengths: the points imaging saved beside the images, or, for a
+    session imaged before it saved them, those of the split while it is
+    still on disk. A band with neither is left out."""
+    import numpy as np
+    points = {}
+    for subband in layout.SUBBANDS:
+        saved = ctx.path(layout.uv_file(row['field'], subband))
+        split = ctx.path(layout.split_ms(row['field'], subband))
+        if os.path.exists(saved):
+            with np.load(saved) as kept:
+                points[subband] = (kept['u'], kept['v'])
+        elif os.path.isdir(split):
+            from .steps import imaging       # here: reading a split needs CASA's Python
+            tracks = imaging.uv_tracks(split)
+            if len(tracks['u']):
+                points[subband] = imaging.uv_points(tracks['u'], tracks['v'])
+    return points
+
+
 def table_columns():
     """The description of the two tables: each column of COLUMNS as the
     session's tables describe it, or as OWN_TABLE does"""
@@ -401,7 +425,8 @@ def run(out_dir, session_dirs, cutoff, fermi_path, selected_path=None, left_out=
         for row in group:               # best first
             ratios.setdefault(schedule.normalize(row['field']), []).append(row['lr'])
             if row['passes']:
-                items.append({'row': row, 'sheet': image_block(ctx_of[row['session']], row)})
+                items.append({'row': row, 'sheet': image_block(ctx_of[row['session']], row),
+                              'uv': uv_block(ctx_of[row['session']], row)})
         if items:
             entries.append({'panel': panels[fermi], 'items': items, 'ratios': ratios})
     entries.sort(key=lambda entry: entry['panel']['name'])

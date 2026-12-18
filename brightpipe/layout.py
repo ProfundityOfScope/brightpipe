@@ -66,3 +66,8 @@ def split_ms(field, subband):
 
 def image_prefix(field, subband):
     return os.path.join(IMAGES, f'{field}_{subband}')
+
+
+def uv_file(field, subband):
+    """The uv points of a split, kept for the shortlist's coverage panel"""
+    return image_prefix(field, subband) + '_uv.npz'
