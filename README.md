@@ -38,7 +38,7 @@ BB435O/
   plots/     <nn>_<plot>.png, numbered by the step that makes each
   logs/      one CASA log per run
   splits/    <field>_<subband>.ms
-  images/    a png for every split, a FITS cutout of the joint image of every field, and of the bands of a detection
+  images/    a png and the uv points of every split, a FITS cutout of the joint image of every field, and of the bands of a detection
   catalog/   catalog_fields (a row per field), catalog (a row per split), calibrators, associations,
              selection (ECSV: units and column descriptions in each header) and imaging_summary.txt
 ```
