@@ -154,7 +154,8 @@ def read_session(session_dir, fermi_path, selected_path):
         rows.append(row)
     key_path = schedule.find_key(os.path.join(session_dir, layout.INPUT))
     panels = association.selection_panels(key_path, fields_csv, fermi_path, selected_path)
-    return {'code': code, 'ctx': ctx, 'rows': rows, 'panels': panels, 'fields': len(by_field), 'found': found}
+    return {'code': code, 'ctx': ctx, 'rows': rows, 'panels': panels, 'fermi': len(panels),
+            'fields': len(by_field), 'found': found}
 
 
 def mark_repeats(rows):
@@ -378,7 +379,7 @@ def run(out_dir, session_dirs, cutoff, fermi_path, selected_path=None, left_out=
                 session['scored'] += 1
             if row['passes']:
                 session['passing'] += 1
-        line = (f"{session['fields']} science fields, {session['found']} sources found, "
+        line = (f"{session['fermi']} Fermi fields, {session['fields']} phase centers, {session['found']} sources found, "
                 f"{session['scored']} scored, {session['passing']} at LR {cutoff:g} or more")
         read.append((session['code'], line))
     for text in session_lines(read, left_out):
@@ -413,6 +414,7 @@ def run(out_dir, session_dirs, cutoff, fermi_path, selected_path=None, left_out=
           f'{len(set(row["fermi"] for row in passing))} Fermi sources')
 
     panels = merge_panels(sessions)
+    fermi_total = len(panels)             # before add_scored: the Fermi sources the sessions pointed at
     counted = [row for row in rows if row['rank_in_fermi'] is not None]
     add_scored(panels, counted, fermi_path)
     points = []
@@ -431,7 +433,7 @@ def run(out_dir, session_dirs, cutoff, fermi_path, selected_path=None, left_out=
             entries.append({'panel': panels[fermi], 'items': items, 'ratios': ratios})
     entries.sort(key=lambda entry: entry['panel']['name'])
     plots.shortlist_pdf(os.path.join(out_dir, 'shortlist.pdf'), cutoff, sessions, points, entries,
-                        association.CIRCLE_ARCMIN, association.SIGMA_PER_95)
+                        association.CIRCLE_ARCMIN, association.SIGMA_PER_95, fermi_total=fermi_total)
     print(f'shortlist.pdf: {len(entries)} Fermi sources')
     return rows
 

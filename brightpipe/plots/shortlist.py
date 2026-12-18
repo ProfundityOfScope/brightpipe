@@ -455,7 +455,8 @@ def table_lines(fig, top, columns, lines, bold_last=False):
     return y
 
 
-SESSION_COLUMNS = [(0.0, 'session', 'left'), (2.2, 'science fields', 'right'), (3.5, 'sources found', 'right')]
+SESSION_COLUMNS = [(0.0, 'session', 'left'), (1.9, 'Fermi fields', 'right'), (3.2, 'phase centers', 'right'),
+                   (4.5, 'sources found', 'right')]
 LIST_COLUMNS = [(0.0, '', 'left'), (0.35, 'Fermi source', 'left'), (2.2, 'field', 'left'), (3.4, 'class', 'left'),
                 (5.25, 'session', 'left'), (6.55, 'LR', 'right'), (7.25, 'page', 'right')]
 
@@ -469,15 +470,19 @@ def list_lines(fig, top, listed, first):
     table_lines(fig, top, LIST_COLUMNS, lines)
 
 
-def session_lines(sessions):
-    """The sessions' table: a line each, then their total"""
+def session_lines(sessions, fermi_total=None):
+    """The sessions' table: a line each, then their total. A Fermi source
+    two sessions pointed at counts once in ``fermi_total``, the total of
+    its column where given."""
     lines = []
-    total = ['total', 0, 0, 0]
+    total = ['total', 0, 0, 0, 0]
     for session in sessions:
-        values = [session['code'], session['fields'], session['found'], session['passing']]
+        values = [session['code'], session['fermi'], session['fields'], session['found'], session['passing']]
         lines.append(values)
-        for k in (1, 2, 3):
+        for k in (1, 2, 3, 4):
             total[k] += values[k]
+    if fermi_total is not None:
+        total[1] = fermi_total
     lines.append(total)
     return lines
 
@@ -493,9 +498,10 @@ def list_room(sessions):
     return fit
 
 
-def shortlist_pdf(out, cutoff, sessions, points, entries, circle_arcmin, sigma_per_95):
-    """Write the shortlist PDF. ``sessions`` = [{'code', 'fields', 'found',
-    'passing'}], ``points`` = [(row, center)] for every scored source,
+def shortlist_pdf(out, cutoff, sessions, points, entries, circle_arcmin, sigma_per_95, fermi_total=None):
+    """Write the shortlist PDF. ``sessions`` = [{'code', 'fermi', 'fields',
+    'found', 'passing'}], ``fermi_total`` = the Fermi sources they pointed
+    at between them, ``points`` = [(row, center)] for every scored source,
     ``entries`` = one per Fermi source with a source that passed, in the
     order of their pages, as ``fermi_pages`` takes them. The list follows
     the same order."""
@@ -525,8 +531,8 @@ def shortlist_pdf(out, cutoff, sessions, points, entries, circle_arcmin, sigma_p
     with PdfPages(out, metadata={'Title': f'Fermi associations at LR {cutoff:g} or more', 'Creator': 'brightpipe'}) as pdf:
         fig = plt.figure(figsize=PAGE_IN)
         text_at(fig, MARGIN_IN, 0.45, f'Fermi associations at LR {cutoff:g} or more', fontsize=15, fontweight='bold')
-        columns = SESSION_COLUMNS + [(4.9, f'at LR {cutoff:g} or more', 'right')]
-        top = table_lines(fig, 0.95, columns, session_lines(sessions), bold_last=True)
+        columns = SESSION_COLUMNS + [(5.9, f'at LR {cutoff:g} or more', 'right')]
+        top = table_lines(fig, 0.95, columns, session_lines(sessions, fermi_total), bold_last=True)
         unscored = sum(session['found'] - session.get('scored', session['found']) for session in sessions)
         if unscored:
             text_at(fig, MARGIN_IN, top, f'{unscored} of the sources found could not be scored: '
