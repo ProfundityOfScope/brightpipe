@@ -143,9 +143,11 @@ check(_pages.note_line('short') == 'short' and len(_pages.note_line(long_note)) 
 check(_pages.mark_style(_cat.DUAL, True)['mfc'] == _pages.SHORTLISTED and _pages.mark_style(_cat.DUAL, False)['mfc'] == _pages.OTHER
       and _pages.mark_style(_cat.SINGLE, True)['fillstyle'] == 'left' and _pages.mark_style(_cat.DUAL, True)['marker'] == 'o',
       'on the shortlist pages a source that passes is blue and any other gray, and the fill is its class')
-_two = [{'code': 'A', 'fields': 61, 'found': 29, 'passing': 19}, {'code': 'O', 'fields': 20, 'found': 7, 'passing': 4}]
-check(_pages.session_lines(_two)[-1] == ['total', 81, 36, 23] and len(_pages.session_lines(_two)) == 3,
-      'the sessions\' table ends in their total')
+_two = [{'code': 'A', 'fermi': 30, 'fields': 61, 'found': 29, 'passing': 19},
+        {'code': 'O', 'fermi': 12, 'fields': 20, 'found': 7, 'passing': 4}]
+check(_pages.session_lines(_two)[-1] == ['total', 42, 81, 36, 23] and len(_pages.session_lines(_two)) == 3
+      and _pages.session_lines(_two, 40)[-1][1] == 40,
+      'the sessions\' table ends in their total, a Fermi source of two sessions counted once')
 check(_pages.list_room(_two) >= _pages.LIST_LEAST and _pages.list_room(_two * 8) == 0,
       'the list starts under the overview\'s panel only when LIST_LEAST lines fit there')
 from brightpipe.steps import imaging as _im
