@@ -294,7 +294,6 @@ def sky_map(fields, pairs, out, title=None):
 
 INSIDE = '#0072B2'     # inside its Fermi 95% ellipse
 OUTSIDE = '#E69F00'    # outside it
-FADED = '0.72'         # under a likelihood-ratio cutoff
 MISSED = '#C0392B'
 AIM = '0.55'
 FOUND_PT = 8.0         # marker of a found source
@@ -307,19 +306,17 @@ TOUCH = 0.04           # centers closer than this fraction of a panel's width ar
 LINE_IN = 0.14         # height of one title line, inches
 
 
-def center_style(center, kind=None, faded=False, size=FOUND_PT):
+def center_style(center, kind=None, size=FOUND_PT):
     """Marker of a phase center, or of a source found at one (``kind`` its
     class when that is not the center's own). The color says where it lies:
     blue inside its Fermi ellipse, orange outside (and square, so the two
-    differ in print too), gray under a cutoff (``faded``). A found source is
+    differ in print too). A found source is
     large and carries its class in the fill: full for a Dual-Band Detection,
     half for a Single-Band Detection. A center with nothing found is small: full when imaged, white when the
     data gave no image or its file is not in the data."""
     if kind is None:
         kind = center['class']
     color = INSIDE if center['inside'] else OUTSIDE
-    if faded:
-        color = FADED
     style = dict(marker='o' if center['inside'] else 's', ms=size, mec=color, mew=1.4, mfc=color)
     fill = class_fill(kind, color)
     if fill:
@@ -393,11 +390,11 @@ def fermi_ellipses(ax, conf95, sigma_per_95=None):
     return major
 
 
-def fermi_panel(ax, panel, circle_arcmin, labels, sigma_per_95=None, faded=()):
+def fermi_panel(ax, panel, circle_arcmin, labels, sigma_per_95=None):
     """One Fermi source on ``ax``, in arcmin from its position: the 95%
     ellipse, the circle of each pointing, the selected sources left without
-    a center, and every scheduled center, marked by ``center_style`` (those
-    named in ``faded`` in gray). ``labels`` = {field: the name to write beside it}. Given
+    a center, and every scheduled center, marked by ``center_style``.
+    ``labels`` = {field: the name to write beside it}. Given
     ``sigma_per_95``, the 1 sigma ellipse is drawn dot-dashed, to tell it
     from the dashed circle of a pointing. Returns (names,
     marks, pushes) for ``place_names``, called once the figure is final."""
@@ -428,7 +425,7 @@ def fermi_panel(ax, panel, circle_arcmin, labels, sigma_per_95=None, faded=()):
         order = 5
         if center['class'] in FOUND:      # a found source is never hidden under a center with nothing
             order = 6
-        ax.plot(east, north, ls='', zorder=order, **center_style(center, faded=center['name'] in faded))
+        ax.plot(east, north, ls='', zorder=order, **center_style(center))
         push = 0
         if center['name'] in beside:
             ax.plot(east, north, ls='', marker='D', ms=13, mec=MISSED, mfc='none', mew=1.6, zorder=7)
@@ -536,16 +533,16 @@ CUTOFF_ROOM = 10.0         # given a cutoff, the panel ends this factor under th
 LABEL_CLEAR = 3.0          # a ratio line this close to the cutoff, as a factor, is drawn without its label
 
 
-def terms_panel(ax, items, cutoff=None, label_pt=7.5, tick_pt=6.5, crowded=False):
+def terms_panel(ax, items, cutoff=None, label_pt=7.5, tick_pt=6.5, crowded=False, mark=None):
     """Every scored source on the two terms of its ratio, where equal ratios
     are diagonals. ``items`` = [(row of ``association.associate``, its center
     of ``association.selection_panels``)]. Given ``cutoff``, its diagonal is
-    drawn heavy, and the sources under it are gray and not named; the panel
-    then ends CUTOFF_ROOM under the lowest position term that passes, and a
-    source further down is a small gray caret on the bottom edge. Markers
-    are ``center_style``'s. ``crowded`` (more than NAMED_MOST sources to
-    name) drops the names and shrinks the markers. Returns (names, marks,
-    pushes) for ``place_names``, and the number of sources off the bottom."""
+    drawn heavy and the sources under it are not named; the panel then ends
+    CUTOFF_ROOM under the lowest position term that passes, and a source
+    further down is not drawn. Markers are ``center_style``'s, or what
+    ``mark(row, passes, size)`` returns. ``crowded`` (more than NAMED_MOST
+    sources to name) drops the names and shrinks the markers. Returns
+    (names, marks, pushes) for ``place_names``."""
     chance = [item[0]['expected_chance'] for item in items]
     term = [max(item[0]['position_term'], TERM_FLOOR) for item in items]
     x_lo, x_hi = min(chance) / 2.5, max(chance) * 2.5
@@ -577,18 +574,18 @@ def terms_panel(ax, items, cutoff=None, label_pt=7.5, tick_pt=6.5, crowded=False
             ax.annotate(f'cutoff: LR = {cutoff:g}', (x_end, cutoff * x_end), xytext=(-2, -5), textcoords='offset points',
                         ha='right', va='top', fontsize=7.5, fontweight='bold', color=INK)
     names, marks, pushes = [], [], []
-    below = 0
     size = CROWD_PT if crowded else FOUND_PT
     for row, center in items:
         x, y = row['expected_chance'], max(row['position_term'], TERM_FLOOR)
-        if y < y_lo:                  # off the bottom: a caret on the edge
-            below += 1
-            ax.plot(x, y_lo * 1.25, ls='', marker='v', ms=4, mec=FADED, mfc=FADED, zorder=3)
-            marks.append((x, y_lo * 1.25))
+        if y < y_lo:                  # off the bottom, far under the cutoff: left out
             continue
         marks.append((x, y))
         under = bool(cutoff) and row['lr'] < cutoff
-        ax.plot(x, y, ls='', zorder=3 if under else 5, **center_style(center, row['class'], faded=under, size=size))
+        if mark:
+            style = mark(row, not under, size)
+        else:
+            style = center_style(center, row['class'], size=size)
+        ax.plot(x, y, ls='', zorder=3 if under else 5, **style)
         if under or crowded:
             continue
         names.append((row['field'], x, y))
@@ -596,7 +593,7 @@ def terms_panel(ax, items, cutoff=None, label_pt=7.5, tick_pt=6.5, crowded=False
     ax.set_xlabel('chance sources expected in the 95% ellipse', fontsize=label_pt)
     ax.set_ylabel('position term exp(-n^2/2)', fontsize=label_pt)
     ax.tick_params(labelsize=tick_pt)
-    return names, marks, pushes, below
+    return names, marks, pushes
 
 
 def association_sheet(rows, panels, out, sigma_per_95, title=None):
@@ -681,7 +678,7 @@ def association_sheet(rows, panels, out, sigma_per_95, title=None):
     items = []
     for row, panel, center in shown:
         items.append((row, center))
-    names, marks, pushes, below = terms_panel(ax, items, crowded=len(items) > NAMED_MOST)
+    names, marks, pushes = terms_panel(ax, items, crowded=len(items) > NAMED_MOST)
     ax.set_title('The two terms of every ratio', fontsize=8.5, fontweight='bold')
     notes.text(0.0, 0.6, 'LR = position term / chance sources.\nUp is closer to the Fermi position,\n'
                'left is a brighter and so rarer source.', transform=notes.transAxes, va='top', fontsize=7.5,
