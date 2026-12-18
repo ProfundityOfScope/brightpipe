@@ -53,6 +53,7 @@ JOINT = 'joint'                 # the name the joint image of a field takes wher
 # position in 19 of 19 sources, and the brightest pixel of the upper band alone in 6 of 20.
 THRESHOLD_SIGMA = 1.5           # clean threshold in rms (absolute, not tclean's nsigma); the box is tiny, so deep is safe
 BEAM_SEARCH_MAS = 100.0         # half-width of the piece of the PSF the beam is measured on
+UV_GRID = 0.5                   # megawavelengths: the uv points kept for the shortlist are the distinct ones on this grid
 # what image_split measures, cleared when a split is skipped
 MEASURED = ('cell', 'imsize', 'box_arcsec', 'beam', 'rms', 'rms_ratio',
             'peak', 'peak_snr', 'neg_peak_snr', 'peak_pixel', 'peak_radec', 'peak_offset_mas', 'offset_mas',
@@ -70,7 +71,7 @@ TCLEAN_EXTS = ('image', 'model', 'psf', 'residual', 'sumwt', 'pb', 'mask',
                'image.pbcor', 'weight')
 # the source list and the log are PyBDSF's, written by the catalog step beside the FITS. The
 # _match files are no longer written; those of a session imaged before 2026-12-09 are cleared
-FILE_EXTS = ('.fits', '_residual.fits', '.png', '_srl.csv', '.fits.pybdsf.log',
+FILE_EXTS = ('.fits', '_residual.fits', '.png', '_uv.npz', '_srl.csv', '.fits.pybdsf.log',
              '_match.fits', '_match_residual.fits', '_match_srl.csv', '_match.fits.pybdsf.log')
 
 
@@ -119,6 +120,23 @@ def uv_tracks(vis):
     lam = ms.LIGHT_M_S / freq[dd_spw[dd]]
     return {'u': (uvw[0] / lam / 1e6)[keep], 'v': (uvw[1] / lam / 1e6)[keep],
             'a1': a1[keep], 'a2': a2[keep], 'names': names}
+
+
+def uv_points(u, v):
+    """The distinct points of a uv track on a grid of UV_GRID megawavelengths:
+    enough to draw the coverage, a few hundred points where the split has
+    tens of thousands of rows. Returns (u, v)."""
+    if len(u) == 0:
+        return np.zeros(0), np.zeros(0)
+    cells = np.unique(np.round(np.column_stack([u, v]) / UV_GRID), axis=0)
+    return cells[:, 0] * UV_GRID, cells[:, 1] * UV_GRID
+
+
+def save_uv(path, tracks):
+    """Write the uv points of one split where the shortlist looks for them:
+    the splits can be deleted once imaged, and its pages draw the coverage"""
+    u, v = uv_points(tracks['u'], tracks['v'])
+    np.savez(path, u=u.astype(np.float32), v=v.astype(np.float32))
 
 
 def beam_widths(psf, cell_mas, step_deg=5):
@@ -452,8 +470,10 @@ def finish_split(ctx, field, subband, split, dirty):
              f'({split["peak_snr"]:.1f} sigma) at {split["offset_mas"]:.0f} mas; rms {rms * 1e6:.0f} uJy'
              + (f' (predicted {split["rms_natural"] * 1e6:.0f})' if split.get('rms_natural') else '')
              + f'; flagged {split["flagged"]:.0%}, {split["n_ant"]} antennas; {state}')
+    tracks = uv_tracks(ctx.path(split['path']))
     plots.image_quicklook(read_plane(f'{prefix}.image'), read_center(f'{prefix}.psf', 128), split['cell'],
-                          (x, y), f'{prefix}.png', beam=dirty['beam'], uv=uv_tracks(ctx.path(split['path'])), title=title)
+                          (x, y), f'{prefix}.png', beam=dirty['beam'], uv=tracks, title=title)
+    save_uv(ctx.path(layout.uv_file(field, subband)), tracks)
     split['png'] = f'{prefix_rel}.png'
     split['image_prefix'] = prefix_rel
     remove_images(prefix)

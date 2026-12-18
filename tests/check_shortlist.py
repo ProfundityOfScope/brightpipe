@@ -120,35 +120,39 @@ full, half = _mark(_cat.DUAL), _mark(_cat.SINGLE)
 check(full['mfc'] == _sky.INSIDE and 'fillstyle' not in full and half['fillstyle'] == 'left'
       and half['markerfacecoloralt'] == 'white' and full['ms'] == half['ms'] == _sky.FOUND_PT,
       'a found source carries its class in the fill of its marker: full or half')
-check(_mark(_cat.DUAL, inside=False)['marker'] == 's' and _mark(_cat.DUAL, inside=False)['mfc'] == _sky.OUTSIDE
-      and _mark(_cat.DUAL, faded=True)['mfc'] == _sky.FADED and _mark(_cat.SINGLE, faded=True)['mec'] == _sky.FADED,
-      'the color says where a source lies: blue inside its ellipse, orange outside, gray under a cutoff')
+check(_mark(_cat.DUAL, inside=False)['marker'] == 's' and _mark(_cat.DUAL, inside=False)['mfc'] == _sky.OUTSIDE,
+      'on a session\'s sheets the color says where a source lies: blue inside its ellipse, orange outside')
 check(_mark('none')['ms'] == _sky.QUIET_PT and _mark('none')['mfc'] == _sky.INSIDE and _mark('no data')['mfc'] == 'white'
       and _mark('none', on_disk=False)['mfc'] == 'white' and _mark(_cat.DUAL, size=_sky.CROWD_PT)['ms'] == _sky.CROWD_PT
       and _sky.center_style({'inside': True, 'on_disk': True, 'class': 'none'}, _cat.SINGLE)['fillstyle'] == 'left',
       'a center with nothing found is small, white when it has no image; a source takes its own class over its center\'s')
-check(_pages.sexagesimal(262.7464689276747, -11.365943677777777) == '17:30:59.1525 -11:21:57.397'
-      and _pages.sexagesimal(14.99999999, 0.0) == '01:00:00.0000 +00:00:00.000',
+check(_pages.sexagesimal(262.7464689276747, -11.365943677777777) == ('17:30:59.1525', '-11:21:57.397')
+      and _pages.sexagesimal(14.99999999, 0.0) == ('01:00:00.0000', '+00:00:00.000'),
       'sexagesimal writes a position in hours and degrees and carries a rounded 60 seconds over')
-check(_pages.flux_text({'upper_flux': 0.0032, 'upper_flux_err': None, 'upper_is_limit': True}, 'upper') == 'upper: under 3.20 mJy'
-      and _pages.flux_text({'lower_flux': None, 'lower_flux_err': None, 'lower_is_limit': None}, 'lower') == 'lower: no flux'
-      and _pages.flux_text({'lower_flux': 0.002, 'lower_flux_err': 0.0003, 'lower_is_limit': False}, 'lower') == 'lower: 2.00 ± 0.30 mJy'
-      and _pages.index_text({'alpha': '-0.38', 'alpha_err': '', 'alpha_note': '<'}) == 'spectral index: at most -0.38',
-      'the shortlist pages write a limit as a limit')
-fitted = {'upper_flux': 0.0011, 'upper_flux_err': None, 'upper_is_limit': True, 'upper_fit_flux': 8e-4, 'upper_snr': 4.1,
-          'upper_fit_east_mas': 0.3, 'upper_fit_north_mas': 0.4}
-check(_pages.band_text(fitted, 'upper') == 'upper: under 1.10 mJy  (the fit gave 0.80 mJy, 4.1 sigma)'
-      and _pages.band_text(dict(fitted, upper_is_limit=False, upper_flux_err=2e-4), 'upper')
-      == 'upper: 1.10 ± 0.20 mJy  (fit 4.1 sigma, 0.5 mas from the ring)',
-      'a band line gives the flux or limit and what the fit gave')
-long_note = 'upper: 3 usable antennas, 4 needed; ' + 'a part of the note that runs on well past the width that is free beside the image of its source'
-wrapped = _pages.note_lines(long_note)
-longest = 0
-for line in wrapped:
-    longest = max(longest, len(line))
-check(wrapped[0] == 'upper: 3 usable antennas, 4 needed' and len(wrapped) == 3 and longest <= _pages.NOTE_CHARS
-      and len(_pages.note_lines('; '.join(['one part'] * 9))) == _pages.NOTE_LINES,
-      'a note on a shortlist page starts a line per part, wraps a long part and stops at NOTE_LINES')
+_limit = {'upper_flux': 0.0032, 'upper_flux_err': None, 'upper_is_limit': True, 'upper_snr': 4.1}
+_none = {'lower_flux': None, 'lower_flux_err': None, 'lower_is_limit': None, 'lower_snr': None}
+_value = {'lower_flux': 0.002, 'lower_flux_err': 0.0003, 'lower_is_limit': False, 'lower_snr': 36.4}
+check(_pages.band_text(_limit, 'upper') == 'under 3.20 mJy  (4.1σ)' and _pages.band_text(_none, 'lower') == 'no flux'
+      and _pages.band_text(_value, 'lower') == '2.00 ± 0.30 mJy  (36σ)'
+      and _pages.index_text({'alpha': '-0.38', 'alpha_err': '', 'alpha_note': '<'}) == 'at most \u22120.38',
+      'the shortlist pages write a limit as a limit, and the sigma of a band\'s fit in parentheses')
+long_note = 'upper: 3 usable antennas, 4 needed; a part of the note that runs on well past the width of its square'
+check(_pages.note_line('short') == 'short' and len(_pages.note_line(long_note)) <= _pages.NOTE_CHARS
+      and _pages.note_line(long_note).endswith(' ...'),
+      'a note on a shortlist page keeps to one line of its square')
+check(_pages.mark_style(_cat.DUAL, True)['mfc'] == _pages.SHORTLISTED and _pages.mark_style(_cat.DUAL, False)['mfc'] == _pages.OTHER
+      and _pages.mark_style(_cat.SINGLE, True)['fillstyle'] == 'left' and _pages.mark_style(_cat.DUAL, True)['marker'] == 'o',
+      'on the shortlist pages a source that passes is blue and any other gray, and the fill is its class')
+_two = [{'code': 'A', 'fields': 61, 'found': 29, 'passing': 19}, {'code': 'O', 'fields': 20, 'found': 7, 'passing': 4}]
+check(_pages.session_lines(_two)[-1] == ['total', 81, 36, 23] and len(_pages.session_lines(_two)) == 3,
+      'the sessions\' table ends in their total')
+check(_pages.list_room(_two) >= _pages.LIST_LEAST and _pages.list_room(_two * 8) == 0,
+      'the list starts under the overview\'s panel only when LIST_LEAST lines fit there')
+from brightpipe.steps import imaging as _im
+import numpy as _np
+_u, _v = _im.uv_points(_np.array([10.0, 10.1, 10.2, 55.0]), _np.array([-3.0, -3.1, -2.9, 7.0]))
+check(len(_u) == 2 and set(zip(_u.tolist(), _v.tolist())) == {(10.0, -3.0), (55.0, 7.0)} and len(_im.uv_points(_np.zeros(0), _np.zeros(0))[0]) == 0,
+      'uv_points keeps one point per cell of UV_GRID megawavelengths')
 
 
 # --- sky map: which calibrator a target takes its solutions from, and the projection
@@ -169,12 +173,12 @@ _items = []
 for _lr, _term, _chance in ((40.0, 0.8, 0.02), (2.0, 0.02, 0.01), (0.5, 0.005, 0.01), (1e-5, 1e-7, 0.01)):
     _items.append(({'field': 'F', 'class': 'Dual-Band Detection', 'lr': _lr, 'position_term': _term,
                     'expected_chance': _chance}, _center))
-_, _, _, _below = sky.terms_panel(_ax, _items, cutoff=1.0)
+_names, _marks, _ = sky.terms_panel(_ax, _items, cutoff=1.0)
 _low = _ax.get_ylim()[0]
-_, _, _, _all = sky.terms_panel(_fig.add_subplot(), _items)
+_all, _, _ = sky.terms_panel(_fig.add_subplot(), _items)
 _plt.close(_fig)
-check(abs(_low - 0.02 / sky.CUTOFF_ROOM) < 1e-12 and _below == 1 and _all == 0,
-      'the terms panel ends a set factor under the lowest term that passes; a source further down is counted, not drawn in place')
+check(abs(_low - 0.02 / sky.CUTOFF_ROOM) < 1e-12 and len(_marks) == 3 and len(_all) == 4,
+      'the terms panel ends a set factor under the lowest term that passes; a source further down is not drawn')
 ra, dec = sky.galactic_to_icrs(0.0, 0.0)
 check(abs(ra - 266.405) < 0.01 and abs(dec + 28.936) < 0.01, 'galactic_to_icrs puts the Galactic center at 17h45.6m -28.94')
 from brightpipe import layout as _layout
