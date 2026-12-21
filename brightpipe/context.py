@@ -42,7 +42,7 @@ class PipelineContext:
     # what the steps record about the run, serialized under "state" in state.json
     STATE_KEYS = ('session_id', 'session_code', 'session_ms', 'observation', 'online_flags',
                   'gains', 'search', 'refant', 'sbd_scan', 'fringefit', 'bandpass',
-                  'edges_flagged', 'flag_suggestions', 'association', 'durations',
+                  'edges_flagged', 'flag_suggestions', 'thresholds', 'association', 'durations',
                   'ran', 'inputs', 'field_subset')
     # what the steps measured, split by split and field by field: reports/splits.json
     SPLIT_KEYS = ('sources', 'detections')

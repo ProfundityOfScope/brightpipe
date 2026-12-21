@@ -55,6 +55,7 @@ def run(ctx):
             os.remove(old)
     write_table(ctx, field_rows, suffix)
     make_plots(ctx, field_rows, suffix)
+    ctx.thresholds = {'detect_snr': DETECT_SNR, 'fit_snr': FIT_SNR}     # what the classes were decided at, for the rollup
     ctx.save()
     classes = {}
     for row in field_rows:

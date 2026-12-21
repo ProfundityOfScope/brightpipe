@@ -2,7 +2,7 @@
 The two thresholds a source is held against and the classes that follow.
 
 Both thresholds are meant to be played with: change one, rerun the session
-with ``-f catalog`` (half a minute) and the shortlist after it. The imaging
+with ``-f catalog`` (half a minute) and the rollup after it. The imaging
 step measures and fits every field whatever they are, and the catalog
 carries the measured values (``joint_snr``, ``lower_snr``, ``upper_snr``),
 so a table made at a low threshold can also be filtered afterward. Only

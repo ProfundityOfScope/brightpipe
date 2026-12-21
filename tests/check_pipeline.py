@@ -538,7 +538,10 @@ with tempfile.TemporaryDirectory() as tmp:
     ctx.ran['catalog']['modified'] = True
     check(_prov.session_code(ctx) is None, 'session_code: a step run on modified code cannot be matched')
     ctx.ran['catalog'] = dict(clean, commit='def5678')
-    check(_prov.session_code(ctx) is None, 'session_code: steps run under two commits cannot be matched')
+    check(_prov.session_code(ctx) == 'imaging: brightpipe 0.3 (abc1234); catalog: brightpipe 0.3 (def5678); '
+          'association: brightpipe 0.3 (abc1234)' and _prov.step_codes(ctx) == _prov.session_code(ctx),
+          'session_code: steps run under two commits are named step by step, so a session cataloged again under a '
+          'later commit still matches one that went the same way')
     del ctx.ran['catalog']
     check(_prov.session_code(ctx) is None, 'session_code: a step without a record cannot be matched')
 
