@@ -22,7 +22,7 @@ python tests/check.py                                                # the check
 
 A new session directory holds only the `.idifits` files and the
 `<exp>_mpc.key` schedule file. The other tools (`plots`, `rollup`,
-`association`, `shortlist`, `idi`, `schedule`) run the same way as
+`association`, `idi`, `schedule`) run the same way as
 `-m brightpipe.<name>`; the docstring at the top of each module gives its
 arguments.
 
@@ -112,15 +112,51 @@ it was selected for (`catalog/selection.ecsv`, `plots/12_fermi.png`) and draws
 the likelihood ratio of each detection term by term
 (`plots/12_associations.png`).
 
-Once several sessions have run, `shortlist` joins them: a FITS table of the
-sources whose likelihood ratio reaches a cutoff, one of every scored source,
-and a PDF with a page per Fermi source. Run it in the folder that holds the session folders; it
-writes there. The cutoff has to be given:
+## Several sessions together
+
+Once several sessions have run, `rollup` joins them. Run it in the folder that
+holds the session folders; it reads every session whose catalog step is
+complete, names the ones it leaves out, and writes everything into `rollup/`
+there:
 
 ```
 cd /data
-<casa>/bin/python3 -m brightpipe.shortlist --lr <cutoff>
+<casa>/bin/python3 -m brightpipe.rollup [--lr <cutoff>]
 ```
+
+```
+rollup/
+  summary.md           read this first: the sessions, the code and thresholds each
+                       was made under, and the counts below
+  phase_centers.fits   a row per scheduled phase center of every session, with a
+                       source or without
+  bands.fits           the catalog.ecsv of every session
+  calibrators.fits     the calibrator check of every session
+  sessions.fits        a row per session
+  snr_hist.png         brightest and most negative pixel of every joint image
+  shortlist.fits       with --lr: the sources whose likelihood ratio reaches the cutoff
+  shortlist.pdf        with --lr: an overview, then a page per Fermi source
+```
+
+The cutoff has no built-in value: without `--lr` the two shortlist files are
+not written. Each run first removes the files an earlier run left in the
+folder, so it always holds one run.
+
+`phase_centers.fits` is the table to test the detections with. Beside the
+columns of a session's `catalog_fields.ecsv` it has, for every center, the
+Fermi source its pointing was aimed at and whether the center lies inside or
+outside that 95% ellipse, a `status` (`imaged`, or why there is no image),
+where the brightest pixel of the joint image sat, the size of the search box
+and of the beam, `repeat_of` where another row keeps the same place on the
+sky, and the likelihood ratio of its source. `summary.md` counts from it: the
+noise peaks of the fields with nothing found, the sources just over the
+threshold, and how often a center has a source inside and outside its
+ellipse. They are counts; nothing is fitted to them.
+
+The catalog step records the two thresholds it ran under, and the rollup says
+so when the sessions were not all made under the same pair or the same code.
+A session cataloged before the thresholds were recorded shows them blank
+until it is rerun with `-f catalog`.
 
 ## License
 

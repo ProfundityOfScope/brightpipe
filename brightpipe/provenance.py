@@ -1,7 +1,7 @@
 """
 What a session was made with: the software each completed step ran under
 and the files in input/. Kept in state.json (``ran``, ``inputs``) and shown
-in summary.md; the shortlist says so when its sessions differ.
+in summary.md; the rollup says so when its sessions differ.
 """
 
 import os
@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from . import __version__, layout
 
 DIGEST_MAX_BYTES = 64 * 1024 ** 2   # a file up to this size gets a sha256; an idifits file is named by its size
-CODE_STEPS = ('imaging', 'catalog', 'association')   # the steps whose rules decide what a shortlist holds
+CODE_STEPS = ('imaging', 'catalog', 'association')   # the steps whose rules decide what a rollup holds
 
 
 def package_version(name):
@@ -119,17 +119,32 @@ def changed_inputs(recorded, now):
     return names
 
 
+def step_codes(ctx):
+    """What each of CODE_STEPS ran under, in one text, steps that follow each
+    other under one code named together: 'brightpipe 0.3 (abc1234)', or
+    'imaging: brightpipe 0.3 (abc1234); catalog, association: brightpipe
+    0.3 (def5678)' for a session cataloged again under a later commit"""
+    seen = []           # (code, [steps])
+    for step in CODE_STEPS:
+        text = code((ctx.ran or {}).get(step))
+        if seen and seen[-1][0] == text:
+            seen[-1][1].append(step)
+        else:
+            seen.append((text, [step]))
+    if len(seen) == 1:
+        return seen[0][0]
+    return '; '.join(f"{', '.join(steps)}: {text}" for text, steps in seen)
+
+
 def session_code(ctx):
-    """What the steps behind a shortlist ran under, in one text; None when
-    one of them has no record or ran on modified code, since then two
-    sessions cannot be said to match"""
-    seen = []
+    """What the steps behind a rollup ran under (step_codes); None when one
+    of them has no record or ran on modified code, since then two sessions
+    cannot be said to match. Two sessions match when each step of one ran
+    under what the same step of the other ran under: a catalog made again
+    under a later commit than the images sets no session apart from
+    another that went the same way."""
     for step in CODE_STEPS:
         record = (ctx.ran or {}).get(step)
         if not record or record.get('modified') or not record.get('commit'):
             return None
-        if code(record) not in seen:
-            seen.append(code(record))
-    if len(seen) != 1:
-        return None
-    return seen[0]
+    return step_codes(ctx)

@@ -1,38 +1,35 @@
 """
-The shortlist of Fermi associations over several sessions. Run it in the
-folder that holds the session folders:
+The shortlist of Fermi associations over several sessions. The rollup
+writes it into its folder when it is given a cutoff:
 
-    python -m brightpipe.shortlist --lr <cutoff>
+    python -m brightpipe.rollup --lr <cutoff>
 
-Every session folder there that has its catalog is read, and the tables and
-the PDF are written beside them. Run anywhere else it says so and stops;
-``--out <dir>`` and session folders named after the cutoff override both.
+This module has no command of its own; it holds what the rollup needs to
+read the sessions, score them and draw the pages.
 
 Every detection, in every session, is scored
 against the Fermi catalog as the ``association`` step scores it; those whose
 likelihood ratio reaches the cutoff make the shortlist. The cutoff has to be
 given: none is built in. Written:
 
-    associations_all.fits  every scored source, with a ``passes`` column
-    shortlist.fits         its rows that pass: the sources at the cutoff or
-                           above, under the same columns
+    shortlist.fits         the sources at the cutoff or above
     shortlist.pdf          an overview, then a page per Fermi source: a map of
                            its ellipse and phase centers, and under it the
                            joint image and the uv coverage of each of its
                            sources that passed
 
-The tables, the list in the PDF and its pages are ordered by Fermi source
+The table, the list in the PDF and its pages are ordered by Fermi source
 name, which runs with right ascension; the sources of one Fermi source
 follow each other by ratio, highest first.
 
-The two tables are FITS binary tables. Each column has its unit and a line
+The table is a FITS binary table. Each column has its unit and a line
 on what it holds, and the header names the code, the sessions read, the
 cutoff and the Fermi catalog.
 
 Several sources of one Fermi source can pass, and all are kept:
 ``rank_in_fermi`` orders them. A place on the sky counts once, whether it was
-imaged in two sessions or under two field names: its rows from the session
-and field with the highest SNR stay, the others name that one in
+imaged in two sessions or under two field names: the row of the session
+and field that did best there stays (mark_repeats), the others name that one in
 ``repeat_of`` and do not pass. The cutoff is on ``lr``; ``lr_disk`` is only
 shown.
 
@@ -45,9 +42,8 @@ Python, like the pipeline.
 
 import os
 import json
-import argparse
 
-from . import association, catalog_columns, layout, plots, provenance, schedule, tables
+from . import association, catalog_columns, layout, plots, schedule, tables
 from .classes import FOUND, better
 from .context import PipelineContext
 
@@ -64,14 +60,15 @@ COLUMNS = (['fermi', 'session', 'field', 'class'] + FIELD_COLUMNS[:-1] + SCORE_C
            + ['lr_cutoff', 'passes', 'rank_in_fermi', 'repeat_of', 'note'])
 # the columns this adds to those of the session tables, described as tables.py has them
 OWN_TABLE = [
-    ('lr_cutoff', float, None, 'the likelihood ratio a source needs to be listed, as given on the command line'),
-    ('passes', bool, None, 'lr is at lr_cutoff or above and the row is not a repeat: the rows of the shortlist'),
+    ('lr_cutoff', float, None, 'the likelihood ratio a source needs to be listed, as given on the command line; '
+                               'blank when none was given'),
+    ('passes', bool, None, 'lr is at lr_cutoff or above and the row is not a repeat: the rows of the shortlist; '
+                           'false when no cutoff was given'),
     ('rank_in_fermi', int, None, 'place among the scored sources of its Fermi source by lr, 1 the highest; '
                                  'blank for a repeat and for a source without a ratio'),
-    ('repeat_of', str, None, 'the session and field that keep this place on the sky, where it was imaged twice '
-                             'and the other has the higher SNR; blank otherwise'),
+    ('repeat_of', str, None, 'the session and field that keep this place on the sky, where it has more than one '
+                             'row and the other did better (shortlist.strength); blank otherwise'),
 ]
-OLD_TABLES = ('associations_all.csv', 'shortlist.csv')      # what this wrote until 2026-12-10
 
 
 REPEAT_ARCSEC = 1.0       # phase centers this close are one place on the sky (catalog.CLUSTER_ARCSEC inside a session)
@@ -122,7 +119,8 @@ def session_lines(read, left_out):
 
 def read_session(session_dir, fermi_path, selected_path):
     """One session: its scored sources joined to their catalog rows, its
-    Fermi panels, its counts, and its context for the images"""
+    Fermi panels, its counts, its context for the images, and every row of
+    its field catalog by field name"""
     name = os.path.basename(os.path.normpath(session_dir))
     if not os.path.exists(os.path.join(session_dir, PipelineContext.STATE_FILE)):
         raise FileNotFoundError(f'{name}: no {PipelineContext.STATE_FILE}, not a session directory')
@@ -155,15 +153,27 @@ def read_session(session_dir, fermi_path, selected_path):
     key_path = schedule.find_key(os.path.join(session_dir, layout.INPUT))
     panels = association.selection_panels(key_path, fields_csv, fermi_path, selected_path)
     return {'code': code, 'ctx': ctx, 'rows': rows, 'panels': panels, 'fermi': len(panels),
-            'fields': len(by_field), 'found': found}
+            'fields': len(by_field), 'found': found, 'by_field': by_field}
+
+
+def strength(row):
+    """What decides which row of one place on the sky stays: a source before
+    a field with nothing found, and before a center with no image. Two
+    sources go by ``snr``, the higher SNR of their band fits; two fields
+    with nothing found by the SNR of the joint image."""
+    if row.get('snr') is not None:
+        return (2, row['snr'])
+    if row.get('joint_snr') is not None:
+        return (1, row['joint_snr'])
+    return (0, 0.0)
 
 
 def mark_repeats(rows):
     """A place on the sky counts once, however many sessions and field names
-    it was imaged under. Phase centers within REPEAT_ARCSEC of each other
-    are one place; the rows of the session and field with the highest SNR
-    there stay, and the others name that one in ``repeat_of``."""
-    places = []          # [ra, dec, {(session, field): its highest SNR}]
+    it was scheduled under. Phase centers within REPEAT_ARCSEC of each other
+    are one place; the row of the session and field that did best there
+    (strength) stays, and the others name that one in ``repeat_of``."""
+    places = []          # [ra, dec, {(session, field): its strength}]
     place_of = []        # the place of each row
     for row in rows:
         mine = None
@@ -175,12 +185,12 @@ def mark_repeats(rows):
             mine = [row['pc_ra'], row['pc_dec'], {}]
             places.append(mine)
         key = (row['session'], row['field'])
-        mine[2][key] = max(mine[2].get(key, 0.0), row['snr'] or 0.0)
+        mine[2][key] = max(mine[2].get(key, (0, 0.0)), strength(row))
         place_of.append(mine)
     for row, place in zip(rows, place_of):
         kept = None
-        for key, snr in place[2].items():       # the first seen wins a tie
-            if kept is None or snr > place[2][kept]:
+        for key, best in place[2].items():      # the first seen wins a tie
+            if kept is None or best > place[2][kept]:
                 kept = key
         if kept == (row['session'], row['field']):
             row['repeat_of'] = ''
@@ -190,8 +200,9 @@ def mark_repeats(rows):
 
 def apply_cutoff(rows, cutoff):
     """Set ``passes`` and ``rank_in_fermi``: a source passes with a ratio at
-    the cutoff or above; the rank orders the scored sources of one Fermi
-    source by ratio, 1 the highest. A repeat does neither."""
+    the cutoff or above, and none passes when ``cutoff`` is None; the rank
+    orders the scored sources of one Fermi source by ratio, 1 the highest.
+    A repeat does neither."""
     by_fermi = {}
     for row in rows:
         row['lr_cutoff'] = cutoff
@@ -199,7 +210,7 @@ def apply_cutoff(rows, cutoff):
         row['rank_in_fermi'] = None
         if row['repeat_of'] or row['lr'] is None:
             continue
-        row['passes'] = row['lr'] >= cutoff
+        row['passes'] = cutoff is not None and row['lr'] >= cutoff
         by_fermi.setdefault(row['fermi'], []).append(row)
     for group in by_fermi.values():
         group.sort(key=lambda row: -row['lr'])
@@ -340,38 +351,10 @@ def table_columns():
     return columns
 
 
-def header_cards(codes, cutoff, fermi_path):
-    """What the header of the two tables says of the run that wrote them"""
-    return [('CREATOR', provenance.code(provenance.software()), 'the code that wrote this table'),
-            ('DATE', provenance.stamp().rstrip('Z'), 'when it was written, UTC'),
-            ('SESSIONS', ' '.join(codes), 'sessions read'),
-            ('LRCUTOFF', cutoff, 'likelihood ratio a source needs to pass'),
-            ('FERMI', os.path.basename(fermi_path), 'Fermi catalog file'),
-            ('RADESYS', 'ICRS', 'frame of ra and dec')]
-
-
-def run(out_dir, session_dirs, cutoff, fermi_path, selected_path=None, left_out=()):
-    """Score the sessions, write the two tables and the PDF; returns every
-    row. ``left_out`` names session folders that were not read; each gets
-    its line among the others."""
-    sessions = []
-    for session_dir in session_dirs:
-        session = read_session(session_dir, fermi_path, selected_path)
-        if session['code'] in [s['code'] for s in sessions]:
-            raise ValueError(f"{session['code']} is given twice")
-        sessions.append(session)
-    rows = []
+def count(sessions):
+    """Set what each session has scored and passing, which the overview of
+    the PDF and the rollup's lines show"""
     for session in sessions:
-        rows += session['rows']
-    mark_repeats(rows)
-    by_fermi = apply_cutoff(rows, cutoff)
-    rows.sort(key=fermi_order)
-    passing = [row for row in rows if row['passes']]
-
-    ctx_of = {}
-    read = []
-    for session in sessions:
-        ctx_of[session['code']] = session['ctx']
         session['scored'] = 0
         session['passing'] = 0
         for row in session['rows']:
@@ -379,40 +362,20 @@ def run(out_dir, session_dirs, cutoff, fermi_path, selected_path=None, left_out=
                 session['scored'] += 1
             if row['passes']:
                 session['passing'] += 1
-        line = (f"{session['fermi']} Fermi fields, {session['fields']} phase centers, {session['found']} sources found, "
-                f"{session['scored']} scored, {session['passing']} at LR {cutoff:g} or more")
-        read.append((session['code'], line))
-    for text in session_lines(read, left_out):
-        print(text)
-    codes = {}
+
+
+def write(out_dir, sessions, rows, by_fermi, cutoff, fermi_path, cards):
+    """Write shortlist.fits and shortlist.pdf into ``out_dir``. ``rows`` =
+    the scored rows of every session, repeats marked and the cutoff applied
+    (``by_fermi`` is what apply_cutoff returned); ``cards`` go into the
+    header of the table. Returns (the rows that pass, how many Fermi sources
+    have a page)."""
+    rows = sorted(rows, key=fermi_order)
+    passing = [row for row in rows if row['passes']]
+    tables.write_fits(os.path.join(out_dir, 'shortlist.fits'), table_columns(), passing, cards)
+    ctx_of = {}
     for session in sessions:
-        codes[session['code']] = provenance.session_code(session['ctx'])
-    if len(sessions) > 1 and (None in codes.values() or len(set(codes.values())) > 1):
-        print('warning: these sessions cannot be said to come from one version of the code '
-              f'({", ".join(provenance.CODE_STEPS)}):')
-        for session in sessions:
-            seen = []
-            for step in provenance.CODE_STEPS:
-                text = provenance.code((session['ctx'].ran or {}).get(step))
-                if text not in seen:
-                    seen.append(text)
-            print(f"  {session['code']}: {'; '.join(seen)}")
-    repeats = sum(bool(row['repeat_of']) for row in rows)
-    if repeats:
-        print(f'{repeats} rows repeat a place that another session or field name has at a higher SNR')
-
-    os.makedirs(out_dir, exist_ok=True)
-    columns = table_columns()
-    cards = header_cards(list(codes), cutoff, fermi_path)
-    tables.write_fits(os.path.join(out_dir, 'associations_all.fits'), columns, rows, cards)
-    tables.write_fits(os.path.join(out_dir, 'shortlist.fits'), columns, passing, cards)
-    for old in OLD_TABLES:
-        if os.path.exists(os.path.join(out_dir, old)):
-            os.remove(os.path.join(out_dir, old))
-    print(f'associations_all.fits: {len(rows)} rows')
-    print(f'shortlist.fits: {len(passing)} sources at LR {cutoff:g} or more, on '
-          f'{len(set(row["fermi"] for row in passing))} Fermi sources')
-
+        ctx_of[session['code']] = session['ctx']
     panels = merge_panels(sessions)
     fermi_total = len(panels)             # before add_scored: the Fermi sources the sessions pointed at
     counted = [row for row in rows if row['rank_in_fermi'] is not None]
@@ -434,32 +397,4 @@ def run(out_dir, session_dirs, cutoff, fermi_path, selected_path=None, left_out=
     entries.sort(key=lambda entry: entry['panel']['name'])
     plots.shortlist_pdf(os.path.join(out_dir, 'shortlist.pdf'), cutoff, sessions, points, entries,
                         association.CIRCLE_ARCMIN, association.SIGMA_PER_95, fermi_total=fermi_total)
-    print(f'shortlist.pdf: {len(entries)} Fermi sources')
-    return rows
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
-    parser.add_argument('--lr', type=float, required=True, help='the likelihood ratio a source needs to be listed')
-    parser.add_argument('sessions', nargs='*', help='session folders (default: every one in the current folder)')
-    parser.add_argument('--out', default=os.curdir, help='where the tables and the PDF go (default: the current folder)')
-    parser.add_argument('--fermi', default=association.PACKAGED_FERMI,
-                        help='Fermi catalog FITS (default: the packaged 4FGL-DR3)')
-    parser.add_argument('--selected', default=association.PACKAGED_SELECTION,
-                        help='FITS table of the sources the selection chose (default: the packaged one)')
-    args = parser.parse_args(argv)
-    layout.send_casa_log(os.devnull)      # no CASA task runs here, so no log is kept
-    sessions = args.sessions
-    waiting = []
-    if not sessions:
-        sessions, waiting = find_sessions(os.curdir)
-        if not sessions:
-            for text in session_lines([], waiting):
-                print(text)
-            raise SystemExit("not running where I'd expect to: no session folders with a catalog here. "
-                             'Run this in the folder that holds them, or name them after the cutoff.')
-    return run(args.out, sessions, args.lr, args.fermi, args.selected, left_out=waiting)
-
-
-if __name__ == '__main__':
-    main()
+    return passing, len(entries)
