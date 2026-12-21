@@ -365,7 +365,7 @@ with tempfile.TemporaryDirectory() as tmp:
           'the shortlist is the rows of phase_centers.fits that pass, under the columns it always had')
     text = open(os.path.join(out, 'summary.md'), encoding='utf-8').read()
     check('Cutoff: LR 0.5.' in text and '## Shortlist at LR 0.5' in text and '- sources at the cutoff or above: 1' in text
-          and '- Fermi sources they belong to: 1, of which 0 have more than one' in text
+          and '- Fermi sources they belong to: 1' in text and '- Fermi sources with more than one of them: 0' in text
           and f"(sum of expected_chance): {float(short['expected_chance'][0]):.2f}" in text and '- `shortlist.pdf`' in text
           and 'BB435X: 1 Fermi fields, 5 phase centers in the data, 2 sources found, 2 scored, 1 at LR 0.5 or more' in said.getvalue(),
           'summary.md then counts the shortlist and sums the chance sources expected among it')

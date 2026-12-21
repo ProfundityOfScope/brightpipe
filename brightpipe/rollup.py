@@ -489,8 +489,8 @@ def summary(sessions, left_out, centers, session_rows, cutoff, fermi_path, detec
         chance = sum(row['expected_chance'] or 0.0 for row in passing)
         lines += [f'## Shortlist at LR {cutoff:g}', '',
                   f'- sources at the cutoff or above: {len(passing)}',
-                  f'- Fermi sources they belong to: {len(by_fermi)}, of which {sum(n > 1 for n in by_fermi.values())} '
-                  'have more than one',
+                  f'- Fermi sources they belong to: {len(by_fermi)}',
+                  f'- Fermi sources with more than one of them: {sum(n > 1 for n in by_fermi.values())}',
                   f'- chance sources expected inside the ellipses of those that pass (sum of expected_chance): {chance:.2f}',
                   '']
 
